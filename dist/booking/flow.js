@@ -1,0 +1,195 @@
+'use strict';
+(() => {
+  const config=window.ZG_WIDGET_CONFIG,model=window.ZGWidgetModel;
+  const root=document.querySelector('#reservation-root');
+  if(!root)return;
+  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const one=(selector,scope=document)=>scope.querySelector(selector);
+  const all=(selector,scope=document)=>[...scope.querySelectorAll(selector)];
+  const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Barnaul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const dateLabel=date=>new Date(date+'T12:00:00Z').toLocaleDateString('ru-RU',{timeZone:'Asia/Barnaul',day:'numeric',month:'long',weekday:'short'});
+  const fallback=[{id:'game',name:'Одиночная игра',duration:60,description:'Открытый сеанс. Могут присоединиться другие игроки.',shared:true},{id:'team',name:'Командная игра',duration:60,description:'Арена только для вашей компании. До 10 игроков.'},{id:'basic',name:'Праздник базовый',duration:120,description:'Закрытая арена и лаунж-зона. Игры, торт и подарки.'},{id:'maximum',name:'Праздник максимум',duration:180,description:'Больше времени на игры и отдых всей компанией.'}];
+  let providerForm=one('#booking-widget-form'),formatIndex=0,players=1,step=0,date='',time='',slots=[],busy=false,confirmed=false,syncing=false;
+  let month=today().slice(0,7), formats=[];
+  const original={office:one('#booking-widget-offices'),items:all('.booking-widget-item'),dates:all('.booking-widget-date'),hour:one('#booking-widget-time-hours'),minute:one('#booking-widget-time-minutes'),hours:one('#booking-widget-period-hours'),minutes:one('#booking-widget-period-minutes'),name:one('#booking-widget-client-name'),phone:one('#booking-widget-client-phone'),email:one('#booking-widget-client-email'),comment:one('#booking-widget-comment'),submit:one('#booking-widget-submit'),hidden:providerForm?all('input[type=hidden]',providerForm):[],extra:providerForm?all('input,select,textarea',providerForm):[]};
+  const nativeChecks=original.extra.filter(input=>input.type==='checkbox').map(input=>{
+    const container=input.labels?.[0]||input.parentElement;
+    const caption=container?.textContent?.trim()||input.name||'Дополнительные условия сервиса';
+    const link=container?.querySelector('a[href]');
+    return {input,caption:caption.length<300?caption:'Дополнительные условия сервиса бронирования',href:link?.href};
+  });
+  for(const office of original.office?.options||[]) {
+    const itemSelect=original.items.find(input=>input.id==='booking-widget-office-item-'+office.value);
+    for(const item of itemSelect?.options||[]) {
+      if(!item.value)continue;
+      const data=window.BOOKING_WIDGET_OFFICES?.[office.value]?.[item.value];
+      if(!data)continue;
+      const inferred=fallback.find(entry=>item.textContent.toLowerCase().includes(entry.name.toLowerCase().split(' ')[0]));
+      formats.push({id:item.value,officeId:office.value,name:item.textContent.trim(),duration:Number(data.step)||inferred?.duration||60,description:inferred?.description||'Игру подберём на арене.',shared:inferred?.shared===true,native:true});
+    }
+  }
+  const ready=formats.length>0;
+  if(!ready)formats=fallback;
+  const params=new URLSearchParams(location.search);
+  const preferred=params.get('format'),packageName=params.get('package'),duration=Number(params.get('duration'));
+  let preferredIndex=formats.findIndex(entry=>entry.name===packageName||entry.id===preferred);
+  if(preferredIndex<0&&preferred==='private')preferredIndex=formats.findIndex(entry=>!entry.shared&&entry.duration===60);
+  if(preferredIndex<0&&['birthday','corporate'].includes(preferred))preferredIndex=formats.findIndex(entry=>entry.duration===(duration||120));
+  if(preferredIndex>=0)formatIndex=preferredIndex;
+  let draft;
+  try{draft=JSON.parse(sessionStorage.getItem('zg-booking-handoff')||'null');sessionStorage.removeItem('zg-booking-handoff');}catch{}
+  if(!providerForm){providerForm=document.createElement('form');providerForm.noValidate=true;}
+  providerForm.noValidate=true;
+  providerForm.className='reservation-form';
+  providerForm.querySelectorAll('style').forEach(node=>node.remove());
+  // Reparent the original provider controls so its event listeners and payload stay intact.
+  const nativeControls=document.createElement('div');nativeControls.hidden=true;nativeControls.setAttribute('aria-hidden','true');
+  const contactControls=new Set([original.name,original.phone,original.email,original.comment]);
+  for(const input of original.extra)if(!contactControls.has(input))nativeControls.append(input);
+  if(original.submit)nativeControls.append(original.submit);
+  providerForm.innerHTML=`${!ready?'<div class="provider-status">Расписание нового виджета пока не опубликовано. Записаться можно <a href="https://za-granyu22.ru/#booking">через действующую форму</a> или по телефону <a href="tel:+79132570033">+7 (913) 257-00-33</a>.</div>':!config.liveSubmission?'<div class="provider-status">Проверяем новый формат записи. Отправка бронирований здесь пока отключена. <a href="https://za-granyu22.ru/#booking">Перейти к действующей форме</a>.</div>':''}
+    <section id="reservation-panel-0" role="tabpanel" aria-labelledby="reservation-tab-0" tabindex="-1"><h2>С КЕМ ВЫХОДИШЬ ЗА ГРАНЬ?</h2><p class="step-lead">Приходи один, с друзьями или забронируй арену целиком.</p><fieldset><legend>Формат посещения</legend><div class="format-options">${formats.map((entry,index)=>`<label class="format-option"><input type="radio" name="zg-format" value="${index}" ${index===formatIndex?'checked':''}><span><span class="format-duration">${entry.duration/60} ${entry.duration===60?'час':'часа'}</span><strong>${esc(entry.name)}</strong><small>${esc(entry.description)}</small></span></label>`).join('')}</div></fieldset><div class="players-block"><div><label for="reservation-players">Количество участников</label><p>До 10 игроков одновременно.<br>Игроки от 7 лет.</p></div><div class="players-control"><button type="button" data-players="-1" aria-label="Уменьшить количество участников">−</button><input id="reservation-players" name="zg-players" type="number" min="1" max="10" step="1" value="1" inputmode="numeric"><button type="button" data-players="1" aria-label="Увеличить количество участников">+</button></div></div><p class="format-note" data-format-note></p><div class="reservation-actions"><button type="button" class="reservation-next" data-next="1">Выбрать дату и время</button></div></section>
+    <section id="reservation-panel-1" role="tabpanel" aria-labelledby="reservation-tab-1" tabindex="-1" hidden><h2>КОГДА НАЧИНАЕМ?</h2><p class="step-lead">Выбери день и одно время начала. Шаг записи — 15 минут.</p><div class="scheduler-columns"><div class="calendar-pane"><div class="calendar-top"><h3 data-month></h3><div class="calendar-controls"><button type="button" data-month-step="-1" aria-label="Предыдущий месяц">‹</button><button type="button" data-month-step="1" aria-label="Следующий месяц">›</button></div></div><div class="calendar-weekdays" aria-hidden="true">${['ПН','ВТ','СР','ЧТ','ПТ','СБ','ВС'].map(day=>'<span>'+day+'</span>').join('')}</div><div class="calendar-days" role="group" aria-label="Календарь записи"></div></div><div class="time-pane"><div class="time-heading"><h3 data-date-heading>Время начала</h3><small>Барнаул · UTC+7</small></div><div class="quarter-times" role="group" aria-label="Время с шагом 15 минут"></div><div class="calendar-empty" data-empty hidden></div><div class="time-selection" data-selection hidden><span>Один сеанс</span><strong data-selection-time></strong></div><button type="button" class="refresh-widget" data-refresh>Обновить расписание</button></div></div><div class="reservation-actions"><button type="button" data-next="0">Назад</button><button type="button" class="reservation-next" data-next="2">Ввести контакты</button></div></section>
+    <section id="reservation-panel-2" role="tabpanel" aria-labelledby="reservation-tab-2" tabindex="-1" hidden><h2>ПОЧТИ В ИГРЕ</h2><p class="step-lead">Оставь контакты для подтверждения записи.</p><div class="reservation-fields"><label class="reservation-field" data-field="name">Твоё имя</label><label class="reservation-field" data-field="phone">Номер телефона</label><label class="reservation-field full" data-field="email">Email · необязательно</label><label class="reservation-field full" data-field="comment">Пожелания · необязательно</label></div><label class="reservation-consent"><input type="checkbox" name="zg-terms" required><span>Принимаю <a href="../terms/" target="_blank" rel="noopener">пользовательское соглашение</a>, включая возрастные ограничения и правила посещения.</span></label><label class="reservation-consent"><input type="checkbox" name="zg-consent" required><span>Согласен на обработку и передачу контактных данных сервису Booking Widget для оформления записи в соответствии с <a href="../privacy/" target="_blank" rel="noopener">политикой обработки персональных данных</a>.</span></label><div class="reservation-actions"><button type="button" data-next="1">Назад</button><button type="submit" class="reservation-submit">Забронировать игру</button></div></section><p class="reservation-issue" role="alert" data-issue></p><div id="booking-widget-copyright" class="provider-credit">Бронирование: <a href="https://booking-widget.ru/" target="_blank" rel="noopener">Booking Widget</a></div>`;
+  providerForm.append(nativeControls);
+  for(const key of ['name','phone','email','comment']) {
+    let input=original[key];
+    if(!input){input=document.createElement(key==='comment'?'textarea':'input');input.name=key;}
+    input.id='booking-widget-client-'+key;
+    input.setAttribute('aria-label',{name:'Твоё имя',phone:'Номер телефона',email:'Email · необязательно',comment:'Пожелания · необязательно'}[key]);
+    if(key==='name'){input.required=true;input.minLength=2;input.maxLength=80;input.autocomplete='given-name';}
+    if(key==='phone'){input.type='tel';input.required=true;input.maxLength=24;input.autocomplete='tel';input.dataset.regexp='\\+?[\\d\\s()-]{10,24}';}
+    if(key==='email'){input.type='email';input.autocomplete='email';input.maxLength=254;}
+    if(key==='comment')input.maxLength=500;
+    if(draft&&['name','phone'].includes(key))input.value=String(draft[key]||'');
+    one('[data-field="'+key+'"]',providerForm).append(input);
+    original[key]=input;
+  }
+  root.replaceChildren(providerForm);
+  for(const {input,caption,href} of nativeChecks){
+    const label=document.createElement('label');label.className='reservation-consent';
+    if(input.classList.contains('required'))input.required=true;
+    const text=document.createElement('span');text.textContent=caption;
+    if(href&&/^https?:\/\//.test(href)){const link=document.createElement('a');link.href=href;link.target='_blank';link.rel='noopener';link.textContent=' Прочитать условия';text.append(link);}
+    label.append(input,text);one('#reservation-panel-2 .reservation-actions',providerForm).before(label);
+  }
+  const issue=message=>{one('[data-issue]',providerForm).textContent=message;};
+  const selected=()=>formats[formatIndex];
+  const nativeItem=()=>original.items.find(input=>input.id==='booking-widget-office-item-'+selected().officeId);
+  const nativeDate=()=>original.dates.find(input=>input.id==='booking-widget-date-'+selected().id);
+  function change(input,value){if(!input)return;input.value=String(value);if(window.jQuery)window.jQuery(input).trigger('change');else input.dispatchEvent(new Event('change',{bubbles:true}));}
+  function legalPlayers(){return Number.isInteger(players)&&players>=1&&players<=10;}
+  function summary(){
+    const entry=selected();
+    for(const [key,value] of Object.entries({format:entry.name,players:players+' '+(players===1?'игрок':players<5?'игрока':'игроков'),date:date?dateLabel(date):'Пока не выбрана',time:time?time+' — '+model.clock(model.minutes(time)+entry.duration):'Пока не выбраны',price:'Уточним при подтверждении'}))one('[data-summary="'+key+'"]').textContent=value;
+    one('[data-format-note]',providerForm).textContent=entry.shared?'Общий сеанс: 10 мест на арене. Другие гости могут записаться на это же время.':'Вся арена — для вашей компании. Число участников не меняет длительность пакета.';
+    one('[data-players="-1"]',providerForm).disabled=players<=1;
+    one('[data-players="1"]',providerForm).disabled=players>=10;
+    one('[data-next="2"]',providerForm).disabled=!date||!time;
+    all('[role=tab]').forEach(tab=>{tab.setAttribute('aria-selected',String(Number(tab.dataset.tab)===step));tab.tabIndex=Number(tab.dataset.tab)===step?0:-1;});
+  }
+  function showStep(next,focus=true){
+    if(busy)return;
+    issue('');
+    if(next>0&&!legalPlayers()){issue('Выбери количество участников от 1 до 10.');return;}
+    if(next>1&&(!date||!time)){issue('Сначала выбери дату и время начала.');return;}
+    step=next;
+    all('[role=tabpanel]',providerForm).forEach((panel,index)=>panel.hidden=index!==step);
+    summary();if(focus){one('#reservation-panel-'+step).focus({preventScroll:true});one('.reservation-tabs').scrollIntoView({block:'start',behavior:'auto'});}
+  }
+  function publishedDates(){return new Set([...(nativeDate()?.options||[])].filter(option=>!option.disabled&&/^\d{4}-\d{2}-\d{2}$/.test(option.value)&&option.value>=today()).map(option=>option.value));}
+  function calendar(){
+    const available=publishedDates(),first=new Date(month+'-01T12:00:00Z'),length=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+    const gap=(first.getUTCDay()+6)%7;
+    one('[data-month]',providerForm).textContent=first.toLocaleDateString('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'});
+    one('[data-month-step="-1"]',providerForm).disabled=month<=today().slice(0,7);
+    const last=[...available].sort().at(-1);
+    one('[data-month-step="1"]',providerForm).disabled=!last||month>=last.slice(0,7);
+    one('.calendar-days',providerForm).innerHTML='<span aria-hidden="true"></span>'.repeat(gap)+Array.from({length},(_,index)=>{const day=month+'-'+String(index+1).padStart(2,'0');return `<button type="button" class="calendar-day${day===today()?' is-today':''}" data-day="${day}" aria-label="${esc(dateLabel(day))}${day===today()?', сегодня':''}" aria-pressed="${day===date}" ${available.has(day)?'':'disabled'}>${index+1}</button>`;}).join('');
+  }
+  function workingIntervals(){
+    const table=window.BOOKING_WIDGET_TIMETABLE?.[selected().officeId]?.[selected().id];
+    if(!table)return [];
+    if(Object.hasOwn(table.dates||{},date))return table.dates[date];
+    const day=new Date(date+'T12:00:00Z'),weekday=day.getUTCDay()||7,parity=day.getUTCDate()%2?-1:-2;
+    return table.days?.[weekday]||table.days?.[parity]||[];
+  }
+  function loadTimes(){
+    slots=[];time='';
+    if(ready&&date&&original.hour&&original.minute){
+      syncing=true;change(nativeDate(),date);
+      const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+      const lead=Math.max(0,Number(window.BOOKING_WIDGET_OFFICES?.[selected().officeId]?.[selected().id]?.stop_book_before)||0)*60;
+      const notBefore=date===today()?Number(parts.hour)*60+Number(parts.minute)+lead+1:0;
+      const candidates=new Set(model.starts({intervals:workingIntervals(),duration:selected().duration,step:15,notBefore}));
+      for(const option of original.hour.options){
+        if(option.disabled)continue;
+        change(original.hour,option.value);
+        for(const minute of original.minute.options){const start=String(Number(option.value)).padStart(2,'0')+':'+String(Number(minute.value)).padStart(2,'0');if(!minute.disabled&&Number(minute.value)%15===0&&candidates.has(start))slots.push(start);}
+      }
+      syncing=false;
+    }
+    slots=[...new Set(slots)].sort();
+    one('[data-date-heading]',providerForm).textContent=date?dateLabel(date):'Время начала';
+    one('.quarter-times',providerForm).innerHTML=slots.map(start=>`<button type="button" class="quarter-time" data-time="${start}" aria-pressed="false">${start}<small>до ${model.clock(model.minutes(start)+selected().duration)}</small></button>`).join('');
+    const empty=one('[data-empty]',providerForm);empty.hidden=!!slots.length;
+    empty.textContent=!ready?'Расписание пока не опубликовано. Для записи позвони +7 (913) 257-00-33.':!date?'Выбери день в календаре.':'На этот день нет доступного времени. Выбери другую дату или позвони администратору.';
+    one('[data-selection]',providerForm).hidden=true;calendar();summary();
+  }
+  function selectFormat(){
+    time='';date='';
+    if(ready){syncing=true;change(original.office,selected().officeId);change(nativeItem(),selected().id);syncing=false;const dates=[...publishedDates()].sort();if(dates.length){date=dates[0];month=date.slice(0,7);}}
+    calendar();loadTimes();summary();
+  }
+  function selectTime(value){
+    if(!slots.includes(value))return;
+    time=value;syncing=true;change(original.hour,Number(time.slice(0,2)));change(original.minute,Number(time.slice(3)));syncing=false;
+    if(original.hours)original.hours.value=Math.floor(selected().duration/60);
+    if(original.minutes)original.minutes.value=selected().duration%60;
+    all('[data-time]',providerForm).forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.time===time)));
+    one('[data-selection]',providerForm).hidden=false;one('[data-selection-time]',providerForm).textContent=time+' — '+model.clock(model.minutes(time)+selected().duration);summary();
+  }
+  document.addEventListener('click',event=>{
+    const tab=event.target.closest('[data-tab]');if(tab){showStep(Number(tab.dataset.tab),false);return;}
+    const button=event.target.closest('[data-next],[data-players],[data-day],[data-time],[data-month-step],[data-refresh]');if(!button||button.disabled||busy)return;
+    issue('');
+    if(button.hasAttribute('data-next'))showStep(Number(button.dataset.next));
+    else if(button.hasAttribute('data-players')){players=Math.max(1,Math.min(10,(Number(one('#reservation-players').value)||1)+Number(button.dataset.players)));one('#reservation-players').value=players;summary();}
+    else if(button.dataset.day){date=button.dataset.day;loadTimes();}
+    else if(button.dataset.time)selectTime(button.dataset.time);
+    else if(button.dataset.monthStep){const value=new Date(month+'-01T12:00:00Z');value.setUTCMonth(value.getUTCMonth()+Number(button.dataset.monthStep));month=value.toISOString().slice(0,7);calendar();}
+    else if(button.hasAttribute('data-refresh'))location.reload();
+  });
+  providerForm.addEventListener('change',event=>{if(event.target.name==='zg-format'){formatIndex=Number(event.target.value);selectFormat();}else if(event.target.id==='reservation-players'){players=Number(event.target.value);summary();}});
+  providerForm.addEventListener('input',event=>{if(event.target.id==='reservation-players'){players=Number(event.target.value);summary();}});
+  one('.reservation-tabs').addEventListener('keydown',event=>{const tab=event.target.closest('[role=tab]');if(!tab||!['ArrowRight','ArrowLeft','Home','End'].includes(event.key))return;event.preventDefault();const index=event.key==='Home'?0:event.key==='End'?2:(Number(tab.dataset.tab)+(event.key==='ArrowRight'?1:2))%3;one('[data-tab="'+index+'"]').focus();showStep(index,false);});
+  providerForm.addEventListener('submit',event=>{
+    const reject=message=>{event.preventDefault();event.stopImmediatePropagation();issue(message);};
+    if(busy||confirmed){reject('Запрос уже отправлен. Дождись подтверждения.');return;}
+    if(step!==2){event.preventDefault();event.stopImmediatePropagation();showStep(Math.min(2,step+1));return;}
+    if(!ready||!config.liveSubmission){reject('Новый виджет пока не принимает записи. Используй действующую форму или позвони +7 (913) 257-00-33.');return;}
+    if(!legalPlayers()||!slots.includes(time)){reject('Проверь количество участников и выбери доступное время.');return;}
+    const seatInput=config.seatField?original.extra.find(input=>input.name===config.seatField):null;
+    if(selected().shared&&players>1&&!seatInput){reject('Для записи нескольких игроков позвони +7 (913) 257-00-33.');return;}
+    if(seatInput)seatInput.value=players;
+    if(!providerForm.reportValidity()){event.preventDefault();event.stopImmediatePropagation();return;}
+    const phone=original.phone.value.replace(/\D/g,'').replace(/^8/,'7');
+    if(!/^79\d{9}$/.test(phone)){reject('Укажи мобильный номер РФ: +7 9XX XXX-XX-XX.');original.phone.focus();return;}
+    original.phone.value='+'+phone;
+    const extra=original.comment.value;
+    original.comment.value=extra+'\nУчастников: '+players+'. Один сеанс: '+date+', '+time+'–'+model.clock(model.minutes(time)+selected().duration)+'. Согласие с условиями посещения и политикой обработки данных подтверждено.';
+    busy=true;
+    all('.reservation-tabs button').forEach(button=>button.disabled=true);
+  },true);
+  const previousCallback=window.bookwgt_updateTimeSelect_callback;
+  window.bookwgt_updateTimeSelect_callback=(...args)=>{previousCallback?.(...args);if(!syncing&&!busy)loadTimes();};
+  const previousSuccess=window.bookwdg_book_success;
+  window.bookwdg_book_success=()=>{previousSuccess?.();confirmed=true;busy=false;root.innerHTML='<div class="reservation-success" role="status"><span class="success-check" aria-hidden="true">✓</span><h2>ЗАПИСЬ СОЗДАНА</h2><p>Ждём на арене «За Гранью».<br>Приходи за 15 минут до начала.</p><a href="../">Вернуться на сайт</a></div>';};
+  if(window.jQuery)window.jQuery(document).ajaxComplete((_event,xhr,settings)=>{
+    if(!busy||settings.url!==providerForm.action)return;
+    if(xhr.responseJSON&&xhr.responseJSON.status!==0){busy=false;all('.reservation-tabs button').forEach(button=>button.disabled=false);issue(xhr.responseJSON.message||'Не удалось оформить запись. Проверь выбранное время.');}
+    else if(!xhr.responseJSON){issue('Подтверждение пока не получено. Уточни статус записи по телефону +7 (913) 257-00-33 перед повторной отправкой.');}
+  });
+  window.addEventListener('load',()=>{if(!busy&&!confirmed)selectFormat();},{once:true});
+  selectFormat();showStep(0,false);
+})();

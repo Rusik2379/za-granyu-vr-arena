@@ -1,0 +1,34 @@
+'use strict';
+(() => {
+  const minutes = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '') ? Number(value.slice(0,2))*60+Number(value.slice(3)) : NaN;
+  const clock = value => String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');
+  function starts({intervals, duration, step=15, notBefore=0}) {
+    if (!Number.isInteger(duration) || duration <= 0 || !Number.isInteger(step) || step <= 0) return [];
+    const values=new Set();
+    for (const [begin,end] of intervals || []) {
+      const from=minutes(begin),until=end==='24:00'?1440:minutes(end);
+      if (!Number.isFinite(from)||!Number.isFinite(until))continue;
+      for(let time=Math.ceil(Math.max(from,notBefore)/step)*step;time+duration<=until;time+=step)values.add(clock(time));
+    }
+    return [...values].sort();
+  }
+  // Event sweep: a booking reserves its actual seat quantity over its whole interval.
+  // Use only with a complete provider occupancy feed, never with busy-only intervals.
+  function remaining({start,duration,bookings,capacity=10}) {
+    const from=minutes(start),until=from+duration;
+    if(!Number.isFinite(from)||!Number.isInteger(duration)||duration<1||!Number.isInteger(capacity)||capacity<1)return null;
+    const events=[];
+    for(const row of bookings || []) {
+      const begin=minutes(row.start),end=begin+Number(row.duration),quantity=Number(row.quantity);
+      if(!Number.isFinite(begin)||!Number.isFinite(end)||end<=begin||!Number.isInteger(quantity)||quantity<1)return null;
+      if(begin<until && end>from){events.push([Math.max(from,begin),quantity],[Math.min(until,end),-quantity]);}
+    }
+    events.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    let occupied=0,maximum=0;
+    for(const [,delta] of events){occupied+=delta;maximum=Math.max(maximum,occupied);}
+    return Math.max(0,capacity-maximum);
+  }
+  const api=Object.freeze({minutes,clock,starts,remaining});
+  if(typeof module!=='undefined' && module.exports)module.exports=api;
+  if(typeof window!=='undefined')window.ZGWidgetModel=api;
+})();

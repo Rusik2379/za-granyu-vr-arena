@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import model from '../dist/booking/model.js';
+
+test('15-minute starts respect opening intervals and the complete service duration',()=>{
+  const slots=model.starts({intervals:[['10:00','12:00'],['13:00','22:00']],duration:60});
+  assert.deepEqual(slots.slice(0,5),['10:00','10:15','10:30','10:45','11:00']);
+  assert.equal(slots.includes('11:15'),false);
+  assert.equal(slots.at(-1),'21:00');
+  assert.equal(model.starts({intervals:[['10:00','22:00']],duration:180}).at(-1),'19:00');
+  assert.equal(model.starts({intervals:[['10:00','22:00']],duration:60,notBefore:10*60+7})[0],'10:15');
+});
+
+test('two occupied seats leave eight across the full requested interval',()=>{
+  assert.equal(model.remaining({start:'15:00',duration:60,bookings:[{start:'15:00',duration:60,quantity:2}]}),8);
+  assert.equal(model.remaining({start:'15:15',duration:60,bookings:[{start:'15:00',duration:60,quantity:2},{start:'15:30',duration:60,quantity:3}]}),5);
+  assert.equal(model.remaining({start:'15:00',duration:180,bookings:[{start:'16:00',duration:60,quantity:10}]}),0);
+});
+
+test('adjacent reservations do not consume places simultaneously',()=>{
+  assert.equal(model.remaining({start:'15:00',duration:120,bookings:[{start:'15:00',duration:60,quantity:2},{start:'16:00',duration:60,quantity:3}]}),7);
+  assert.equal(model.remaining({start:'16:00',duration:60,bookings:[{start:'15:00',duration:60,quantity:10}]}),10);
+});
+
+test('missing quantities never become invented free seats',()=>{
+  assert.equal(model.remaining({start:'15:00',duration:60,bookings:[{start:'15:00',duration:60}]}),null);
+  assert.equal(model.remaining({start:'25:00',duration:60,bookings:[]}),null);
+});

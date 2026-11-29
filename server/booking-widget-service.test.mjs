@@ -28,7 +28,7 @@ test('a company of two consumes two seats at the same start and leaves eight',as
  const slot=(await f.service.availability({...input,format:'game',players:8})).dates[0].slots.find(row=>row.start==='15:15');
  assert.equal(slot.remaining,8);assert.equal(slot.canBook,true);
  const tooMany=(await f.service.availability({...input,format:'game',players:9})).dates[0].slots.find(row=>row.start==='15:15');assert.equal(tooMany.canBook,false);
- assert.equal((await f.service.enqueue({...input,requestId:randomUUID()})).state,'confirmed');await f.service.flush();assert.equal(f.calls.length,2);
+ await assert.rejects(f.service.enqueue({...input,requestId:randomUUID()}),{code:'DUPLICATE'});await f.service.flush();assert.equal(f.calls.length,2);
 });
 
 test('a three-hour private package occupies all ten seats in one continuous interval',async t=>{
@@ -67,6 +67,25 @@ test('a stale private-package counter does not affect price or the number of blo
  await f.service.enqueue(input);await f.service.flush();
  const result=f.service.status(input).booking;
  assert.equal(result.guests,null);assert.equal(result.quote.baseMinor,800000);assert.equal(f.calls.length,10);
+});
+
+test('a fresh request recreates a private test removed from the CRM instead of returning an old confirmation',async t=>{
+ const f=setup(t),input={...f.input(),format:'basic'};delete input.players;
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,10);
+ f.rows.length=0; // Operator removed the whole previous package in the CRM.
+ const next={...input,requestId:randomUUID()};
+ const accepted=await f.service.enqueue(next);
+ assert.equal(accepted.requestId,next.requestId);assert.equal(accepted.state,'queued');
+ await f.service.flush();assert.equal(f.calls.length,20);assert.equal(f.service.status(next).state,'confirmed');
+ assert.equal(f.service.status(input).state,'cancelled');
+ f.restart();assert.equal(f.service.status(next).state,'confirmed');
+});
+
+test('an uncertain request cannot be recreated even if the provider now reports no bookings',async t=>{
+ const f=setup(t),input=f.input();f.client.reserve=async payload=>{f.calls.push(payload);throw new WidgetError('Lost response');};
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.service.status(input).state,'uncertain');
+ await assert.rejects(f.service.enqueue({...input,requestId:randomUUID()}),{code:'DUPLICATE'});
+ assert.equal(f.calls.length,1);assert.equal(f.service.status(input).state,'uncertain');
 });
 
 test('quarter-hour starts include the provider last-start boundary and remove elapsed starts',async t=>{

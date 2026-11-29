@@ -23,7 +23,8 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
   db.exec(`PRAGMA journal_mode=WAL;PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS widget_requests(request_id TEXT PRIMARY KEY,owner_hash TEXT NOT NULL,fingerprint TEXT NOT NULL,
       promo_id TEXT,state TEXT NOT NULL,progress INTEGER NOT NULL DEFAULT 0,payload TEXT NOT NULL,result TEXT,created_at INTEGER NOT NULL);
-    CREATE UNIQUE INDEX IF NOT EXISTS widget_active_request ON widget_requests(fingerprint) WHERE state!='rejected';
+    CREATE UNIQUE INDEX IF NOT EXISTS widget_current_request ON widget_requests(fingerprint) WHERE state NOT IN ('rejected','cancelled');
+    DROP INDEX IF EXISTS widget_active_request;
     CREATE UNIQUE INDEX IF NOT EXISTS widget_active_promo ON widget_requests(promo_id) WHERE state!='rejected';
     CREATE TABLE IF NOT EXISTS widget_legacy(source_id TEXT PRIMARY KEY,request_id TEXT NOT NULL);`);
   if(recoverSending)db.exec("UPDATE widget_requests SET state='uncertain' WHERE state='sending'");
@@ -101,13 +102,25 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     const payload={requestId:input.requestId,format:format.key,service:format.name,duration:format.duration,date:input.date,time:input.time,players,seats:format.shared?players:10,
       name,phone,email,message,callback:input.callback===true,quote,start,end,discountPercent:offer?.discountPercent||0,promoId:offer?.id||null,importSourceId};
     const fingerprint=hash([phone,input.date,input.time,format.key].join('|'));
-    try{db.prepare('INSERT INTO widget_requests(request_id,owner_hash,fingerprint,promo_id,state,payload,created_at) VALUES(?,?,?,?,?,?,?)').run(input.requestId,ownerHash,fingerprint,offer?.id||null,'queued',JSON.stringify(payload),now());}
-    catch{
-      const row=db.prepare("SELECT * FROM widget_requests WHERE state!='rejected' AND (fingerprint=? OR promo_id=?)").get(fingerprint,offer?.id||null);
-      if(!row||row.owner_hash!==ownerHash)fail(409,'DUPLICATE','Запрос уже отправлен. Уточни его у администратора');
-      if(format.shared&&JSON.parse(row.payload).players!==players)fail(409,'DUPLICATE','На это время уже оформлена заявка с другим количеством участников');
-      return publicRow(row);
-    }
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      // A retry of the same request is idempotent, even if another request finished while availability was loading.
+      const retry=db.prepare('SELECT * FROM widget_requests WHERE request_id=?').get(input.requestId);
+      if(retry){
+        if(retry.owner_hash!==ownerHash)fail(409,'DUPLICATE','Такая запись уже отправлена');
+        db.exec('COMMIT');return publicRow(retry);
+      }
+      const existing=db.prepare("SELECT * FROM widget_requests WHERE fingerprint=? AND state NOT IN ('rejected','cancelled')").get(fingerprint);
+      if(existing){
+        // A completely free arena proves the old booking no longer occupies this interval.
+        // Partial occupancy cannot prove whose seats remain: keep the duplicate guard in that case.
+        if(existing.state!=='confirmed'||slot.remaining!==10)fail(409,'DUPLICATE','На это время уже есть заявка с этим телефоном. Уточни её у администратора.');
+        db.prepare("UPDATE widget_requests SET state='cancelled' WHERE request_id=? AND state='confirmed'").run(existing.request_id);
+      }
+      if(offer&&db.prepare("SELECT request_id FROM widget_requests WHERE promo_id=? AND state!='rejected'").get(offer.id))fail(409,'PROMO_USED','Скидка уже использована');
+      db.prepare('INSERT INTO widget_requests(request_id,owner_hash,fingerprint,promo_id,state,payload,created_at) VALUES(?,?,?,?,?,?,?)').run(input.requestId,ownerHash,fingerprint,offer?.id||null,'queued',JSON.stringify(payload),now());
+      db.exec('COMMIT');
+    }catch(error){db.exec('ROLLBACK');throw error;}
     if(autoWork)wake();return status(input);
   }
   async function deliver(){

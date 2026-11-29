@@ -1,6 +1,8 @@
 'use strict';
 (() => {
   const config=window.ZG_WIDGET_CONFIG,model=window.ZGWidgetModel;
+  if(config.externalBookingUrl){location.replace(config.externalBookingUrl+location.search);return;}
+  const managed=config.managed===true;
   const root=document.querySelector('#reservation-root');
   if(!root)return;
   const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -11,6 +13,7 @@
   const fallback=[{id:'game',name:'Одиночная игра',duration:60,description:'Открытый сеанс. Могут присоединиться другие игроки.',shared:true},{id:'team',name:'Командная игра',duration:60,description:'Арена только для вашей компании. До 10 игроков.'},{id:'basic',name:'Праздник базовый',duration:120,description:'Закрытая арена и лаунж-зона. Игры, торт и подарки.'},{id:'maximum',name:'Праздник максимум',duration:180,description:'Больше времени на игры и отдых всей компанией.'}];
   let providerForm=one('#booking-widget-form'),formatIndex=0,players=1,step=0,date='',time='',slots=[],busy=false,confirmed=false,syncing=false;
   let month=today().slice(0,7), formats=[];
+  let managedDates=new Map(),managedSlots=[],loadVersion=0,loading=false,requestId=crypto.randomUUID();
   const original={office:one('#booking-widget-offices'),items:all('.booking-widget-item'),dates:all('.booking-widget-date'),hour:one('#booking-widget-time-hours'),minute:one('#booking-widget-time-minutes'),hours:one('#booking-widget-period-hours'),minutes:one('#booking-widget-period-minutes'),name:one('#booking-widget-client-name'),phone:one('#booking-widget-client-phone'),email:one('#booking-widget-client-email'),comment:one('#booking-widget-comment'),submit:one('#booking-widget-submit'),hidden:providerForm?all('input[type=hidden]',providerForm):[],extra:providerForm?all('input,select,textarea',providerForm):[]};
   const nativeChecks=original.extra.filter(input=>input.type==='checkbox').map(input=>{
     const container=input.labels?.[0]||input.parentElement;
@@ -28,7 +31,7 @@
       formats.push({id:item.value,officeId:office.value,name:item.textContent.trim(),duration:Number(data.step)||inferred?.duration||60,description:inferred?.description||'Игру подберём на арене.',shared:inferred?.shared===true,native:true});
     }
   }
-  const ready=formats.length>0;
+  let ready=!managed&&formats.length>0;
   if(!ready)formats=fallback;
   const params=new URLSearchParams(location.search);
   const preferred=params.get('format'),packageName=params.get('package'),duration=Number(params.get('duration'));
@@ -50,7 +53,7 @@
   providerForm.innerHTML=`${!ready?'<div class="provider-status">Расписание нового виджета пока не опубликовано. Записаться можно <a href="https://za-granyu22.ru/#booking">через действующую форму</a> или по телефону <a href="tel:+79132570033">+7 (913) 257-00-33</a>.</div>':!config.liveSubmission?'<div class="provider-status">Проверяем новый формат записи. Отправка бронирований здесь пока отключена. <a href="https://za-granyu22.ru/#booking">Перейти к действующей форме</a>.</div>':''}
     <section id="reservation-panel-0" role="tabpanel" aria-labelledby="reservation-tab-0" tabindex="-1"><h2>С КЕМ ВЫХОДИШЬ ЗА ГРАНЬ?</h2><p class="step-lead">Приходи один, с друзьями или забронируй арену целиком.</p><fieldset><legend>Формат посещения</legend><div class="format-options">${formats.map((entry,index)=>`<label class="format-option"><input type="radio" name="zg-format" value="${index}" ${index===formatIndex?'checked':''}><span><span class="format-duration">${entry.duration/60} ${entry.duration===60?'час':'часа'}</span><strong>${esc(entry.name)}</strong><small>${esc(entry.description)}</small></span></label>`).join('')}</div></fieldset><div class="players-block"><div><label for="reservation-players">Количество участников</label><p>До 10 игроков одновременно.<br>Игроки от 7 лет.</p></div><div class="players-control"><button type="button" data-players="-1" aria-label="Уменьшить количество участников">−</button><input id="reservation-players" name="zg-players" type="number" min="1" max="10" step="1" value="1" inputmode="numeric"><button type="button" data-players="1" aria-label="Увеличить количество участников">+</button></div></div><p class="format-note" data-format-note></p><div class="reservation-actions"><button type="button" class="reservation-next" data-next="1">Выбрать дату и время</button></div></section>
     <section id="reservation-panel-1" role="tabpanel" aria-labelledby="reservation-tab-1" tabindex="-1" hidden><h2>КОГДА НАЧИНАЕМ?</h2><p class="step-lead">Выбери день и одно время начала. Шаг записи — 15 минут.</p><div class="scheduler-columns"><div class="calendar-pane"><div class="calendar-top"><h3 data-month></h3><div class="calendar-controls"><button type="button" data-month-step="-1" aria-label="Предыдущий месяц">‹</button><button type="button" data-month-step="1" aria-label="Следующий месяц">›</button></div></div><div class="calendar-weekdays" aria-hidden="true">${['ПН','ВТ','СР','ЧТ','ПТ','СБ','ВС'].map(day=>'<span>'+day+'</span>').join('')}</div><div class="calendar-days" role="group" aria-label="Календарь записи"></div></div><div class="time-pane"><div class="time-heading"><h3 data-date-heading>Время начала</h3><small>Барнаул · UTC+7</small></div><div class="quarter-times" role="group" aria-label="Время с шагом 15 минут"></div><div class="calendar-empty" data-empty hidden></div><div class="time-selection" data-selection hidden><span>Один сеанс</span><strong data-selection-time></strong></div><button type="button" class="refresh-widget" data-refresh>Обновить расписание</button></div></div><div class="reservation-actions"><button type="button" data-next="0">Назад</button><button type="button" class="reservation-next" data-next="2">Ввести контакты</button></div></section>
-    <section id="reservation-panel-2" role="tabpanel" aria-labelledby="reservation-tab-2" tabindex="-1" hidden><h2>ПОЧТИ В ИГРЕ</h2><p class="step-lead">Оставь контакты для подтверждения записи.</p><div class="reservation-fields"><label class="reservation-field" data-field="name">Твоё имя</label><label class="reservation-field" data-field="phone">Номер телефона</label><label class="reservation-field full" data-field="email">Email · необязательно</label><label class="reservation-field full" data-field="comment">Пожелания · необязательно</label></div><label class="reservation-consent"><input type="checkbox" name="zg-terms" required><span>Принимаю <a href="../terms/" target="_blank" rel="noopener">пользовательское соглашение</a>, включая возрастные ограничения и правила посещения.</span></label><label class="reservation-consent"><input type="checkbox" name="zg-consent" required><span>Согласен на обработку и передачу контактных данных сервису Booking Widget для оформления записи в соответствии с <a href="../privacy/" target="_blank" rel="noopener">политикой обработки персональных данных</a>.</span></label><div class="reservation-actions"><button type="button" data-next="1">Назад</button><button type="submit" class="reservation-submit">Забронировать игру</button></div></section><p class="reservation-issue" role="alert" data-issue></p><div id="booking-widget-copyright" class="provider-credit">Бронирование: <a href="https://booking-widget.ru/" target="_blank" rel="noopener">Booking Widget</a></div>`;
+    <section id="reservation-panel-2" role="tabpanel" aria-labelledby="reservation-tab-2" tabindex="-1" hidden><h2>ПОЧТИ В ИГРЕ</h2><p class="step-lead">Оставь контакты для подтверждения записи.</p><div class="mobile-reservation-summary" data-mobile-summary></div><div class="reservation-fields"><label class="reservation-field" data-field="name">Твоё имя</label><label class="reservation-field" data-field="phone">Номер телефона</label><label class="reservation-field full" data-field="email">Email · необязательно</label><label class="reservation-field full" data-field="comment">Пожелания · необязательно</label></div><label class="reservation-consent"><input type="checkbox" name="zg-terms" required><span>Принимаю <a href="../terms/" target="_blank" rel="noopener">пользовательское соглашение</a>, включая возрастные ограничения и правила посещения.</span></label><label class="reservation-consent"><input type="checkbox" name="zg-consent" required><span>Согласен на обработку и передачу контактных данных сервису Booking Widget для оформления записи в соответствии с <a href="../privacy/" target="_blank" rel="noopener">политикой обработки персональных данных</a>.</span></label><div class="reservation-actions"><button type="button" data-next="1">Назад</button><button type="submit" class="reservation-submit">Забронировать игру</button></div></section><p class="reservation-issue" role="alert" data-issue></p><div id="booking-widget-copyright" class="provider-credit">Бронирование: <a href="https://booking-widget.ru/" target="_blank" rel="noopener">Booking Widget</a></div>`;
   providerForm.append(nativeControls);
   for(const key of ['name','phone','email','comment']) {
     let input=original[key];
@@ -66,6 +69,7 @@
     original[key]=input;
   }
   root.replaceChildren(providerForm);
+  if(managed)one('.provider-status',providerForm).textContent='Получаем актуальное расписание арены…';
   for(const {input,caption,href} of nativeChecks){
     const label=document.createElement('label');label.className='reservation-consent';
     if(input.classList.contains('required'))input.required=true;
@@ -75,13 +79,21 @@
   }
   const issue=message=>{one('[data-issue]',providerForm).textContent=message;};
   const selected=()=>formats[formatIndex];
+  const token=()=>{let value=localStorage.getItem('zg-wheel-client-v1');if(!/^[a-f0-9]{64}$/.test(value||'')){value=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');localStorage.setItem('zg-wheel-client-v1',value);}return value;};
+  async function api(path,body){
+    const response=await fetch(config.apiBase+'/'+path,{method:body?'POST':'GET',credentials:'same-origin',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(28000)});
+    const value=await response.json();if(!response.ok){const error=new Error(value.message||'Не удалось обновить запись');error.code=value.error;throw error;}return value;
+  }
   const nativeItem=()=>original.items.find(input=>input.id==='booking-widget-office-item-'+selected().officeId);
   const nativeDate=()=>original.dates.find(input=>input.id==='booking-widget-date-'+selected().id);
   function change(input,value){if(!input)return;input.value=String(value);if(window.jQuery)window.jQuery(input).trigger('change');else input.dispatchEvent(new Event('change',{bubbles:true}));}
   function legalPlayers(){return Number.isInteger(players)&&players>=1&&players<=10;}
   function summary(){
     const entry=selected();
-    for(const [key,value] of Object.entries({format:entry.name,players:players+' '+(players===1?'игрок':players<5?'игрока':'игроков'),date:date?dateLabel(date):'Пока не выбрана',time:time?time+' — '+model.clock(model.minutes(time)+entry.duration):'Пока не выбраны',price:'Уточним при подтверждении'}))one('[data-summary="'+key+'"]').textContent=value;
+    const slot=managedSlots.find(row=>row.start===time),discount=draft?.promo?.discountPercent||0;
+    const price=slot?new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB'}).format((slot.priceMinor-Math.round(slot.priceMinor*discount/100))/100):managed?'Выбери время':'Уточним при подтверждении';
+    for(const [key,value] of Object.entries({format:entry.name,players:players+' '+(players===1?'игрок':players<5?'игрока':'игроков'),date:date?dateLabel(date):'Пока не выбрана',time:time?time+' — '+model.clock(model.minutes(time)+entry.duration):'Пока не выбраны',price}))one('[data-summary="'+key+'"]').textContent=value;
+    one('[data-mobile-summary]',providerForm).innerHTML='<strong>'+esc(entry.name)+' · '+players+' '+(players===1?'игрок':players<5?'игрока':'игроков')+'</strong><span>'+esc(date?dateLabel(date):'Выбери дату')+' · '+esc(time?time+' — '+model.clock(model.minutes(time)+entry.duration):'Выбери время')+'</span><b>'+esc(price)+'</b>';
     one('[data-format-note]',providerForm).textContent=entry.shared?'Общий сеанс: 10 мест на арене. Другие гости могут записаться на это же время.':'Вся арена — для вашей компании. Число участников не меняет длительность пакета.';
     one('[data-players="-1"]',providerForm).disabled=players<=1;
     one('[data-players="1"]',providerForm).disabled=players>=10;
@@ -97,13 +109,13 @@
     all('[role=tabpanel]',providerForm).forEach((panel,index)=>panel.hidden=index!==step);
     summary();if(focus){one('#reservation-panel-'+step).focus({preventScroll:true});one('.reservation-tabs').scrollIntoView({block:'start',behavior:'auto'});}
   }
-  function publishedDates(){return new Set([...(nativeDate()?.options||[])].filter(option=>!option.disabled&&/^\d{4}-\d{2}-\d{2}$/.test(option.value)&&option.value>=today()).map(option=>option.value));}
+  function publishedDates(){return managed?new Set(managedDates.keys()):new Set([...(nativeDate()?.options||[])].filter(option=>!option.disabled&&/^\d{4}-\d{2}-\d{2}$/.test(option.value)&&option.value>=today()).map(option=>option.value));}
   function calendar(){
     const available=publishedDates(),first=new Date(month+'-01T12:00:00Z'),length=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
     const gap=(first.getUTCDay()+6)%7;
     one('[data-month]',providerForm).textContent=first.toLocaleDateString('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'});
     one('[data-month-step="-1"]',providerForm).disabled=month<=today().slice(0,7);
-    const last=[...available].sort().at(-1);
+    const last=managed?new Date(Date.now()+60*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Barnaul',year:'numeric',month:'2-digit',day:'2-digit'}):[...available].sort().at(-1);
     one('[data-month-step="1"]',providerForm).disabled=!last||month>=last.slice(0,7);
     one('.calendar-days',providerForm).innerHTML='<span aria-hidden="true"></span>'.repeat(gap)+Array.from({length},(_,index)=>{const day=month+'-'+String(index+1).padStart(2,'0');return `<button type="button" class="calendar-day${day===today()?' is-today':''}" data-day="${day}" aria-label="${esc(dateLabel(day))}${day===today()?', сегодня':''}" aria-pressed="${day===date}" ${available.has(day)?'':'disabled'}>${index+1}</button>`;}).join('');
   }
@@ -115,6 +127,7 @@
     return table.days?.[weekday]||table.days?.[parity]||[];
   }
   function loadTimes(){
+    if(managed){void loadManaged();return;}
     slots=[];time='';
     if(ready&&date&&original.hour&&original.minute){
       syncing=true;change(nativeDate(),date);
@@ -138,10 +151,16 @@
   }
   function selectFormat(){
     time='';date='';
+    if(managed){date=today();month=date.slice(0,7);void loadManaged();return;}
     if(ready){syncing=true;change(original.office,selected().officeId);change(nativeItem(),selected().id);syncing=false;const dates=[...publishedDates()].sort();if(dates.length){date=dates[0];month=date.slice(0,7);}}
     calendar();loadTimes();summary();
   }
   function selectTime(value){
+    if(managed){
+      if(!managedSlots.some(row=>row.start===value&&row.canBook))return;
+      time=value;all('[data-time]',providerForm).forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.time===time)));
+      one('[data-selection]',providerForm).hidden=false;one('[data-selection-time]',providerForm).textContent=time+' — '+model.clock(model.minutes(time)+selected().duration);summary();return;
+    }
     if(!slots.includes(value))return;
     time=value;syncing=true;change(original.hour,Number(time.slice(0,2)));change(original.minute,Number(time.slice(3)));syncing=false;
     if(original.hours)original.hours.value=Math.floor(selected().duration/60);
@@ -154,16 +173,17 @@
     const button=event.target.closest('[data-next],[data-players],[data-day],[data-time],[data-month-step],[data-refresh]');if(!button||button.disabled||busy)return;
     issue('');
     if(button.hasAttribute('data-next'))showStep(Number(button.dataset.next));
-    else if(button.hasAttribute('data-players')){players=Math.max(1,Math.min(10,(Number(one('#reservation-players').value)||1)+Number(button.dataset.players)));one('#reservation-players').value=players;summary();}
+    else if(button.hasAttribute('data-players')){players=Math.max(1,Math.min(10,(Number(one('#reservation-players').value)||1)+Number(button.dataset.players)));one('#reservation-players').value=players;summary();if(managed&&ready)void loadManaged();}
     else if(button.dataset.day){date=button.dataset.day;loadTimes();}
     else if(button.dataset.time)selectTime(button.dataset.time);
-    else if(button.dataset.monthStep){const value=new Date(month+'-01T12:00:00Z');value.setUTCMonth(value.getUTCMonth()+Number(button.dataset.monthStep));month=value.toISOString().slice(0,7);calendar();}
-    else if(button.hasAttribute('data-refresh'))location.reload();
+    else if(button.dataset.monthStep){const value=new Date(month+'-01T12:00:00Z');value.setUTCMonth(value.getUTCMonth()+Number(button.dataset.monthStep));month=value.toISOString().slice(0,7);if(managed){date=month+'-01';time='';void loadManaged();}else calendar();}
+    else if(button.hasAttribute('data-refresh')){if(managed)void loadManaged(true);else location.reload();}
   });
-  providerForm.addEventListener('change',event=>{if(event.target.name==='zg-format'){formatIndex=Number(event.target.value);selectFormat();}else if(event.target.id==='reservation-players'){players=Number(event.target.value);summary();}});
+  providerForm.addEventListener('change',event=>{if(event.target.name==='zg-format'){formatIndex=Number(event.target.value);selectFormat();}else if(event.target.id==='reservation-players'){players=Number(event.target.value);summary();if(managed&&ready&&legalPlayers())void loadManaged();}});
   providerForm.addEventListener('input',event=>{if(event.target.id==='reservation-players'){players=Number(event.target.value);summary();}});
   one('.reservation-tabs').addEventListener('keydown',event=>{const tab=event.target.closest('[role=tab]');if(!tab||!['ArrowRight','ArrowLeft','Home','End'].includes(event.key))return;event.preventDefault();const index=event.key==='Home'?0:event.key==='End'?2:(Number(tab.dataset.tab)+(event.key==='ArrowRight'?1:2))%3;one('[data-tab="'+index+'"]').focus();showStep(index,false);});
   providerForm.addEventListener('submit',event=>{
+    if(managed){event.preventDefault();event.stopImmediatePropagation();void submitManaged();return;}
     const reject=message=>{event.preventDefault();event.stopImmediatePropagation();issue(message);};
     if(busy||confirmed){reject('Запрос уже отправлен. Дождись подтверждения.');return;}
     if(step!==2){event.preventDefault();event.stopImmediatePropagation();showStep(Math.min(2,step+1));return;}
@@ -190,6 +210,75 @@
     if(xhr.responseJSON&&xhr.responseJSON.status!==0){busy=false;all('.reservation-tabs button').forEach(button=>button.disabled=false);issue(xhr.responseJSON.message||'Не удалось оформить запись. Проверь выбранное время.');}
     else if(!xhr.responseJSON){issue('Подтверждение пока не получено. Уточни статус записи по телефону +7 (913) 257-00-33 перед повторной отправкой.');}
   });
-  window.addEventListener('load',()=>{if(!busy&&!confirmed)selectFormat();},{once:true});
-  selectFormat();showStep(0,false);
+  async function loadManaged(refresh=false){
+    if(!ready||!legalPlayers()||busy)return;
+    const version=++loadVersion,oldTime=time;loading=true;time='';managedSlots=[];slots=[];summary();
+    one('.quarter-times',providerForm).setAttribute('aria-busy','true');one('.quarter-times',providerForm).innerHTML='';
+    const begin=month+'-01'>today()?month+'-01':today(),end=new Date(Date.parse(month+'-01T12:00:00Z'));end.setUTCMonth(end.getUTCMonth()+1);end.setUTCDate(0);
+    const days=Math.round((Date.parse(end.toISOString().slice(0,10))-Date.parse(begin))/86400000)+1;
+    try{
+      const data=await api('availability?'+new URLSearchParams({format:selected().key||selected().id,players:String(players),date:begin,days:String(days),refresh:refresh?'1':'0'}));
+      if(version!==loadVersion)return;
+      managedDates=new Map(data.dates.map(day=>[day.date,day]));
+      if(!managedDates.has(date))date=[...managedDates.keys()].sort()[0]||begin;
+      managedSlots=managedDates.get(date)?.slots||[];slots=managedSlots.filter(row=>row.canBook).map(row=>row.start);
+      one('.quarter-times',providerForm).innerHTML=managedSlots.map(row=>`<button type="button" class="quarter-time" data-time="${row.start}" aria-label="${row.start}–${row.end}, свободно ${row.remaining} из 10" aria-pressed="false" ${row.canBook?'':'disabled'}>${row.start}<small>${selected().shared?'Свободно '+row.remaining+'/10':row.canBook?'Арена свободна':'Занято'}</small></button>`).join('');
+      const empty=one('[data-empty]',providerForm);empty.hidden=managedSlots.length>0;empty.textContent='На этот день нет доступных сеансов. Выбери другую дату.';
+      one('[data-date-heading]',providerForm).textContent=dateLabel(date);
+      one('[data-selection]',providerForm).hidden=true;
+      if(oldTime&&slots.includes(oldTime))selectTime(oldTime);
+    }catch(error){if(version===loadVersion){managedDates=new Map();one('[data-empty]',providerForm).hidden=false;one('[data-empty]',providerForm).textContent=error.message;}}
+    finally{if(version===loadVersion){loading=false;one('.quarter-times',providerForm).setAttribute('aria-busy','false');calendar();summary();}}
+  }
+  let enabledControls=[];
+  function lock(value){
+    busy=value;
+    if(value){enabledControls=all('input,select,textarea,button',providerForm).filter(input=>!input.disabled);enabledControls.forEach(input=>input.disabled=true);}
+    else enabledControls.forEach(input=>input.disabled=false);
+    all('.reservation-tabs button').forEach(button=>button.disabled=value);
+  }
+  function success(booking){
+    confirmed=true;busy=false;sessionStorage.removeItem('zg-widget-pending-v1');
+    root.innerHTML=`<div class="reservation-success" tabindex="-1" role="status"><span class="success-check" aria-hidden="true">✓</span><h2>ВЫ ЗАПИСАНЫ!</h2><p>${esc(booking.service)} · ${booking.guests} ${booking.guests===1?'игрок':booking.guests<5?'игрока':'игроков'}</p><p><strong>${esc(new Date(booking.start).toLocaleDateString('ru-RU',{timeZone:'Asia/Barnaul',day:'numeric',month:'long'}))}<br>${new Date(booking.start).toLocaleTimeString('ru-RU',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit'})} — ${new Date(booking.end).toLocaleTimeString('ru-RU',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit'})}</strong></p><p>Стоимость: ${esc(booking.quote.totalLabel)}${booking.discountPercent?'<br>Бонус −'+booking.discountPercent+'% передан администратору.':''}</p><p>Приходите за 15 минут до начала.</p><details><summary>Номер заявки</summary><code>${esc(booking.requestId)}</code></details><a href="../">Вернуться на сайт</a></div>`;
+    one('[role=status]',root).focus();
+  }
+  async function track(result){
+    for(let attempt=0;attempt<90;attempt++){
+      if(result.state==='confirmed'){success(result.booking);return;}
+      if(result.state==='rejected'){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();issue('Время изменилось или запись не принята. Обнови расписание и выбери сеанс ещё раз.');return;}
+      if(['partial','uncertain'].includes(result.state)){issue(result.message);return;}
+      issue('Бронируем места: '+result.confirmedSeats+' из '+result.seats+'. Пожалуйста, дождись подтверждения.');
+      await new Promise(resolve=>setTimeout(resolve,2000));
+      result=await api('status',{requestId:result.requestId,clientToken:token()});
+    }
+    issue('Запись ещё обрабатывается. Уточни статус у администратора. Номер заявки: '+requestId);
+  }
+  async function submitManaged(){
+    if(busy||confirmed||loading)return;
+    if(step!==2){showStep(Math.min(2,step+1));return;}
+    if(!ready||!slots.includes(time)||!legalPlayers()){issue('Выбери доступное время и количество участников.');return;}
+    if(!providerForm.reportValidity())return;
+    const phone=original.phone.value.replace(/\D/g,'').replace(/^8/,'7');if(!/^79\d{9}$/.test(phone)){issue('Укажи мобильный номер РФ: +7 9XX XXX-XX-XX.');original.phone.focus();return;}
+    const input={requestId,clientToken:token(),format:selected().key||selected().id,date,time,players,name:original.name.value,phone:'+'+phone,email:original.email.value,message:original.comment.value,terms:one('[name=zg-terms]',providerForm).checked,consent:one('[name=zg-consent]',providerForm).checked,promoId:draft?.promo?.id||null};
+    lock(true);sessionStorage.setItem('zg-widget-pending-v1',requestId);issue('Отправляем заявку…');
+    let accepted=false;
+    try{const result=await api('create',input);accepted=true;await track(result);}
+    catch(error){
+      if(!accepted&&error.code&&!['DUPLICATE','PROMO_USED'].includes(error.code)){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();}
+      issue(error.code?error.message:'Подтверждение пока не получено. Не отправляй заявку повторно — уточни статус по телефону +7 (913) 257-00-33. Номер '+requestId);
+    }
+  }
+  async function bootManaged(){
+    try{
+      const data=await api('catalog');formats=data.formats;ready=true;
+      const chosen=formats.findIndex(entry=>entry.key===preferred||entry.name===packageName||(preferred==='private'&&entry.key==='team')||(['birthday','corporate'].includes(preferred)&&entry.duration===(duration||120)));
+      formatIndex=chosen<0?0:chosen;
+      one('.format-options',providerForm).innerHTML=formats.map((entry,index)=>`<label class="format-option"><input type="radio" name="zg-format" value="${index}" ${index===formatIndex?'checked':''}><span><span class="format-duration">${entry.duration/60} ${entry.duration===60?'час':'часа'}</span><strong>${esc(entry.name)}</strong><small>${esc(entry.description)}</small></span></label>`).join('');
+      one('.provider-status',providerForm).hidden=true;
+      selectFormat();
+      const previous=sessionStorage.getItem('zg-widget-pending-v1');if(previous){requestId=previous;lock(true);await track(await api('status',{requestId:previous,clientToken:token()}));}
+    }catch(error){issue(error.message);one('.provider-status',providerForm).textContent='Не удалось получить расписание. Позвони +7 (913) 257-00-33.';}
+  }
+  window.addEventListener('load',()=>{if(!managed&&!busy&&!confirmed)selectFormat();},{once:true});
+  if(managed)void bootManaged();else selectFormat();showStep(0,false);
 })();

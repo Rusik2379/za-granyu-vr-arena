@@ -7,6 +7,9 @@ import {createPromoService, PromoError} from './promo-core.mjs';
 import {createBookNowClient, BookNowError} from './booknow-client.mjs';
 import {createBookingService} from './booking-service.mjs';
 import {createBookingNotifications} from './booking-notifications.mjs';
+import {createWidgetClient} from './booking-widget-client.mjs';
+import {createWidgetService} from './booking-widget-service.mjs';
+import {createLegacyReader} from './booking-widget-legacy.mjs';
 
 const root = fileURLToPath(new URL('../dist/', import.meta.url));
 const mime = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -14,15 +17,17 @@ const mime = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; char
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.avif':'image/avif'};
 
 export function createSiteServer({client, databasePath, secret, origins = [], siteDirectory = root,
-  promoEnabled = false, prizes = [5, 7, 10, 5, 7, 5], validityDays = 14, notificationUrl} = {}) {
+  promoEnabled = false, prizes = [5, 7, 10, 5, 7, 5], validityDays = 14, notificationUrl,widgetClient,legacySeats={}} = {}) {
   let promo;
   let bookings;
   let notifications;
-  if (client) {
+  let widget;
+  if (client||widgetClient) {
     mkdirSync(dirname(databasePath), {recursive: true});
     if (promoEnabled) promo = createPromoService({databasePath, secret, prizes, validityDays});
     if(notificationUrl)notifications=createBookingNotifications({databasePath,url:notificationUrl});
-    bookings = createBookingService({client, promo, notifications, databasePath, secret});
+    if(client)bookings = createBookingService({client, promo, notifications, databasePath, secret});
+    if(widgetClient)widget=createWidgetService({client:widgetClient,databasePath,secret,promo,notifications,legacy:client?createLegacyReader({client,seats:legacySeats}):null});
   }
   const limits = new Map();
   const staticRoot = resolve(siteDirectory);
@@ -32,9 +37,10 @@ export function createSiteServer({client, databasePath, secret, origins = [], si
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}).end(JSON.stringify(data));
     try {
       if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return json(404, {message: 'Страница не найдена'});
+      if(url.pathname==='/booking/config.js')return res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'}).end('window.ZG_WIDGET_CONFIG=Object.freeze('+JSON.stringify({liveSubmission:!!widget,managed:!!widget,apiBase:'/api/widget',capacity:10,stepMinutes:15})+');');
       if (url.pathname === '/booknow-config.js' || url.pathname === '/promo-config.js') {
         const config = url.pathname === '/booknow-config.js'
-          ? `window.ZG_BOOKING_CONFIG=Object.freeze(${JSON.stringify({enabled: !!bookings, apiBase: '/api/booking'})});`
+          ? `window.ZG_BOOKING_CONFIG=Object.freeze(${JSON.stringify({enabled: !!bookings||!!widget, apiBase: '/api/booking',...(widget?{provider:'widget'}:{})})});`
           : `window.ZG_PROMO_CONFIG=Object.freeze(${JSON.stringify({mode: promo ? 'live' : 'preview', apiBase: '/api/promo', prizes, validityDays})});`;
         return res.writeHead(200, {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store'}).end(config);
       }
@@ -91,11 +97,13 @@ export function createSiteServer({client, databasePath, secret, origins = [], si
       limits.set(identity, counter);
       for (const [key, value] of limits) if (value.until < time) limits.delete(key);
       if (++counter.count > 60) return json(429, {message: 'Слишком много запросов. Повторите через минуту'});
-      if (url.pathname === '/api/health') return json(200, {bookingEnabled: !!bookings, promoEnabled: !!promo});
-      if (!bookings) return json(503, {message: 'Онлайн-запись ещё не подключена'});
+      if (url.pathname === '/api/health') return json(200, {bookingEnabled: !!bookings||!!widget, promoEnabled: !!promo,...(widget?{bookingProvider:'Booking Widget'}:{})});
+      if (!bookings&&!widget) return json(503, {message: 'Онлайн-запись ещё не подключена'});
       if (req.method === 'GET') {
         const input = Object.fromEntries(url.searchParams);
         switch (url.pathname) {
+          case '/api/widget/catalog':return widget?json(200,await widget.catalog()):json(503,{message:'Новая запись пока не подключена'});
+          case '/api/widget/availability':return widget?json(200,await widget.availability(input)):json(503,{message:'Новая запись пока не подключена'});
           case '/api/booking/catalog': return json(200, await bookings.catalog());
           case '/api/booking/staffers': return json(200, await bookings.staffers(input));
           case '/api/booking/slots': return json(200, await bookings.slots(input));
@@ -118,7 +126,9 @@ export function createSiteServer({client, databasePath, secret, origins = [], si
       try {input = JSON.parse(Buffer.concat(parts).toString('utf8'));}
       catch {throw new PromoError(400, 'JSON', 'Некорректный запрос');}
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PromoError(400, 'JSON', 'Некорректный запрос');
-      if (url.pathname === '/api/booking/create') return json(200, await bookings.book(input));
+      if(url.pathname==='/api/widget/create')return widget?json(202,await widget.enqueue(input)):json(503,{message:'Новая запись пока не подключена'});
+      if(url.pathname==='/api/widget/status')return widget?json(200,widget.status(input)):json(503,{message:'Новая запись пока не подключена'});
+      if (url.pathname === '/api/booking/create') return widget?json(409,{error:'MOVED',message:'Откройте новую страницу записи /booking/'}):json(200, await bookings.book(input));
       if (url.pathname === '/api/promo/claim') return promo ? json(200, promo.claim(input, identity || 'unknown'))
         : json(503, {message: 'Бонусы пока не подключены'});
       return json(404, {message: 'Не найдено'});
@@ -132,8 +142,8 @@ export function createSiteServer({client, databasePath, secret, origins = [], si
     }
   });
   server.requestTimeout = 30000;
-  server.on('listening',()=>notifications?.wake());
-  server.on('close', () => {bookings?.close(); promo?.close();notifications?.close();});
+  server.on('listening',()=>{notifications?.wake();widget?.wake();});
+  server.on('close', () => {widget?.close();bookings?.close(); promo?.close();notifications?.close();});
   return server;
 }
 
@@ -141,6 +151,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const enabled = process.env.BOOKNOW_ENABLED === 'true';
   const server = createSiteServer({
     client: enabled ? createBookNowClient({token: process.env.BOOKNOW_API_KEY, workspace: process.env.BOOKNOW_WORKSPACE}) : null,
+    widgetClient:process.env.BOOKWIDGET_ENABLED==='true'?createWidgetClient({login:process.env.BOOKWIDGET_LOGIN}):null,
+    legacySeats:JSON.parse(process.env.BOOKWIDGET_LEGACY_SEATS_JSON||'{}'),
     databasePath: resolve(process.env.PROMO_DB_PATH || '.data/promo.sqlite'), secret: process.env.PROMO_SECRET,
     promoEnabled: process.env.PROMO_ENABLED === 'true',
     notificationUrl:process.env.BOOKING_NOTIFICATION_URL,

@@ -16,3 +16,5 @@
 @media(max-width:1040px){.scheduler-columns{gap:17px;grid-template-columns:minmax(205px,.85fr) minmax(0,1.15fr)}.time-pane .quarter-time{font-size:12px}.time-pane .quarter-time small{font-size:9px}.time-pane .time-heading{flex-direction:column;gap:3px}}
 @media(max-width:620px){.scheduler-columns{grid-template-columns:1fr;gap:7px}.calendar-day{min-height:40px}.time-pane .time-heading{flex-direction:row;align-items:center}.time-pane .quarter-times{max-height:260px}.time-pane .quarter-time{font-size:14px}.time-pane .quarter-time small{font-size:10px}.time-pane .time-selection{flex-direction:row;align-items:center}}
 @media(prefers-reduced-motion:reduce){.loading-ring{animation:none}}
+
+.mobile-reservation-summary{display:none}@media(max-width:740px){.mobile-reservation-summary{display:grid;gap:7px;padding:16px;background:#13243a;border:1px solid #2e537c;margin-bottom:24px;font-size:13px;color:#b6cce8}.mobile-reservation-summary strong{color:#fff}.mobile-reservation-summary b{font-size:20px;color:#fff}}@media(max-width:620px){.time-pane .quarter-times{grid-template-columns:repeat(3,minmax(0,1fr))}}

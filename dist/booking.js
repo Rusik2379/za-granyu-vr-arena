@@ -400,6 +400,11 @@
   }
 
   function open(opts = {}) {
+    if(settings.provider==='widget'){
+      sessionStorage.setItem('zg-booking-handoff',JSON.stringify(opts));
+      const script=document.querySelector('script[src*="/booking.js"]');
+      location.assign(new URL('booking/',new URL('.',script?.src||location.href)));return;
+    }
     modal(`<div class="eyebrow">Онлайн-запись</div><h2 id="modal-title">${opts.promo ? 'ИГРА СО СКИДКОЙ' : 'ТВОЯ СЛЕДУЮЩАЯ ИГРА'}</h2>
       <p class="modal-intro">${opts.promo ? 'Контакты уже заполнены. Выбери формат, день и часы игры.' : 'Выбери формат, день и часы игры.'}</p>${form(opts)}`, 'booking-modal');
   }

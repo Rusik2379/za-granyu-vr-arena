@@ -26,3 +26,11 @@ test('missing quantities never become invented free seats',()=>{
   assert.equal(model.remaining({start:'15:00',duration:60,bookings:[{start:'15:00',duration:60}]}),null);
   assert.equal(model.remaining({start:'25:00',duration:60,bookings:[]}),null);
 });
+
+
+test('a headset must be free for the complete session, even when simultaneous occupancy is low',()=>{
+ const resourceIds=Array.from({length:10},(_,i)=>String(922+i));
+ const bookings=resourceIds.map((itemId,i)=>({itemId,start:i<5?'15:00':'15:30',duration:30,quantity:1}));
+ assert.equal(model.remaining({start:'15:00',duration:60,capacity:10,bookings,resourceIds}),0);
+ assert.equal(model.remaining({start:'15:30',duration:60,capacity:10,bookings,resourceIds}),5);
+});

@@ -64,7 +64,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     const occupied=[...bookings,...holds(exclude)].filter(row=>row.date===date);
     const required=format.shared?players:10,weekend=[0,5,6].includes(day.getUTCDay());
     return model.starts({intervals,duration:format.duration,step:15,notBefore}).map(start=>{
-      const remaining=model.remaining({start,duration:format.duration,bookings:occupied,capacity:10});
+      const remaining=model.remaining({start,duration:format.duration,bookings:occupied,capacity:10,resourceIds:metadata.itemIds});
       if(remaining===null)throw new Error('Incomplete occupancy feed');
       return {start,end:model.clock(model.minutes(start)+format.duration),remaining,capacity:10,canBook:remaining>=required,priceMinor:format.rates[Number(weekend)]*(format.shared?players:1)};
     });

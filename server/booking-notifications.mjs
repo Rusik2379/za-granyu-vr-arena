@@ -10,11 +10,11 @@ export function bookingNotification(input,result) {
   return {
     name:input.name.trim(),phone:input.phone,email:input.email||null,
     subject:(input.name.includes('ТЕСТ')?'ТЕСТ — ':'')+'Новая запись с сайта',
-    service:result.service,budget:result.priceLabel||null,city:'Барнаул',source:'za-granyu22.ru',page_url:'https://za-granyu22.ru/#booking',
+    service:result.service,budget:result.priceLabel||null,city:'Барнаул',source:'za-granyu22.ru',page_url:result.provider==='Booking Widget'?'https://za-granyu22.ru/booking/':'https://za-granyu22.ru/#booking',
     description:[`${day}, ${period} (Барнаул).`,input.message,
-      discount?`Колесо: скидка ${discount}%. ${result.quote?'Предварительно со скидкой '+result.quote.totalLabel+'. ':''}Скидку в сумме заказа BookNow применяет администратор.`:''].filter(Boolean).join('\n'),
+      discount?`Колесо: скидка ${discount}%. ${result.quote?'Предварительно со скидкой '+result.quote.totalLabel+'. ':''}Скидку в сумме заказа ${result.provider||'BookNow'} применяет администратор.`:''].filter(Boolean).join('\n'),
     fields:{'Дата игры':day,'Время игры':period,'Гостей':Number(input.guests||1),'Длительность, мин':result.durationMinutes,
-      'Скидка':discount+'%','BookNow ID':result.id,'Номер запроса':result.requestId,'Перезвонить':input.callback===true}
+      'Скидка':discount+'%',[result.provider==='Booking Widget'?'Заявка Booking Widget':'BookNow ID']:result.id,'Номер запроса':result.requestId,'Перезвонить':input.callback===true}
   };
 }
 

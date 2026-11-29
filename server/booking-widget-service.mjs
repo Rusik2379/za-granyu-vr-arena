@@ -1,0 +1,150 @@
+import {DatabaseSync} from 'node:sqlite';
+import {createHmac} from 'node:crypto';
+import {normalizePhone,PromoError} from './promo-core.mjs';
+import {slotToUtc} from './booking-service.mjs';
+import {bookingQuote} from './booking-price.mjs';
+import {bookingNotification} from './booking-notifications.mjs';
+import model from '../dist/booking/model.js';
+
+const formats=[
+  {key:'game',name:'Одиночная игра',duration:60,shared:true,rates:[90000,120000],description:'Общий сеанс. Другие гости могут присоединиться.'},
+  {key:'team',name:'Командная игра',duration:60,shared:false,rates:[800000,1100000],description:'Арена только для вашей компании. До 10 игроков.'},
+  {key:'basic',name:'Праздник базовый',duration:120,shared:false,rates:[1200000,1600000],description:'Закрытая арена и лаунж-зона. Игры, торт и подарки.'},
+  {key:'maximum',name:'Праздник максимум',duration:180,shared:false,rates:[1700000,2300000],description:'Больше времени на игры и отдых всей компанией.'}
+];
+const fail=(status,code,message)=>{throw new PromoError(status,code,message);};
+const uuid=value=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value||'');
+const dateAt=instant=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Barnaul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(instant));
+const offset=(date,days)=>new Date(Date.parse(date+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);
+
+export function createWidgetService({client,databasePath,secret,promo,notifications,legacy,now=Date.now,autoWork=true,recoverSending=true}){
+  if(!secret||secret.length<32)throw new Error('Set the server-only booking secret');
+  const db=new DatabaseSync(databasePath),hash=value=>createHmac('sha256',secret).update(value).digest('hex');
+  db.exec(`PRAGMA journal_mode=WAL;PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS widget_requests(request_id TEXT PRIMARY KEY,owner_hash TEXT NOT NULL,fingerprint TEXT NOT NULL,
+      promo_id TEXT,state TEXT NOT NULL,progress INTEGER NOT NULL DEFAULT 0,payload TEXT NOT NULL,result TEXT,created_at INTEGER NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS widget_active_request ON widget_requests(fingerprint) WHERE state!='rejected';
+    CREATE UNIQUE INDEX IF NOT EXISTS widget_active_promo ON widget_requests(promo_id) WHERE state!='rejected';
+    CREATE TABLE IF NOT EXISTS widget_legacy(source_id TEXT PRIMARY KEY,request_id TEXT NOT NULL);`);
+  if(recoverSending)db.exec("UPDATE widget_requests SET state='uncertain' WHERE state='sending'");
+  let working=null,closing=false;
+  function validateDate(date){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||!Number.isFinite(Date.parse(date+'T12:00:00Z'))||offset(date,0)!==date||date<dateAt(now())||date>dateAt(now()+60*86400000))fail(400,'DATE','Выбери дату в ближайшие 60 дней');
+  }
+  function definition(key){const row=formats.find(row=>row.key===key);if(!row)fail(400,'FORMAT','Выбери формат посещения');return row;}
+  function publicRow(row){
+    return {requestId:row.request_id,state:row.state,confirmedSeats:row.progress,seats:JSON.parse(row.payload).seats,...(row.state==='confirmed'?{booking:JSON.parse(row.result)}:{}),
+      ...(['uncertain','partial'].includes(row.state)?{message:`Подтверждено мест: ${row.progress}. Не отправляй заявку повторно — уточни запись по телефону +7 (913) 257-00-33. Номер ${row.request_id}`}:{})};
+  }
+  function status({requestId,clientToken}){
+    const row=db.prepare('SELECT * FROM widget_requests WHERE request_id=?').get(requestId);
+    if(!row||row.owner_hash!==hash(String(clientToken)))fail(404,'REQUEST','Запись не найдена');
+    return publicRow(row);
+  }
+  function holds(exclude){
+    return db.prepare("SELECT * FROM widget_requests WHERE state IN ('queued','sending','partial','uncertain')").all().filter(row=>row.request_id!==exclude).map(row=>{
+      const payload=JSON.parse(row.payload);return {date:payload.date,start:payload.time,duration:payload.duration,quantity:Math.max(1,payload.seats-row.progress)};
+    });
+  }
+  async function source(from,till,force=false,excludeSourceId){
+    const [metadata,bookings,old]=await Promise.all([client.metadata(force),client.books(offset(from,-1),till),legacy?legacy(from,till):[]]);
+    if(metadata.capacity!==10||metadata.timezone!=='Asia/Barnaul')throw new Error('Arena configuration mismatch');
+    const migrated=new Set(db.prepare('SELECT source_id FROM widget_legacy').all().map(row=>row.source_id));
+    return {metadata,bookings:[...bookings,...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
+  }
+  function daySlots(date,format,players,data,exclude){
+    const {metadata,bookings}=data;
+    if(!metadata.dates.includes(date))return [];
+    const day=new Date(date+'T12:00:00Z'),weekday=day.getUTCDay()||7,parity=day.getUTCDate()%2?-1:-2;
+    const raw=Object.hasOwn(metadata.timetable.dates||{},date)?metadata.timetable.dates[date]:metadata.timetable.days?.[weekday]||metadata.timetable.days?.[parity]||[];
+    // Provider intervals describe permitted start times, not venue closing times.
+    const intervals=raw.map(([from,last])=>[from.slice(0,5),model.clock(Math.min(22*60,model.minutes(last.slice(0,5))+format.duration))]);
+    const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now())).map(part=>[part.type,part.value]));
+    const notBefore=date===dateAt(now())?Number(parts.hour)*60+Number(parts.minute)+metadata.leadMinutes+1:0;
+    const occupied=[...bookings,...holds(exclude)].filter(row=>row.date===date);
+    const required=format.shared?players:10,weekend=[0,5,6].includes(day.getUTCDay());
+    return model.starts({intervals,duration:format.duration,step:15,notBefore}).map(start=>{
+      const remaining=model.remaining({start,duration:format.duration,bookings:occupied,capacity:10,resourceIds:metadata.itemIds});
+      if(remaining===null)throw new Error('Incomplete occupancy feed');
+      return {start,end:model.clock(model.minutes(start)+format.duration),remaining,capacity:10,canBook:remaining>=required,priceMinor:format.rates[Number(weekend)]*(format.shared?players:1)};
+    });
+  }
+  async function availability(input,exclude,excludeSourceId){
+    validateDate(input.date);
+    const format=definition(input.format),players=Number(input.players||1),days=Number(input.days||1);
+    if(!Number.isInteger(players)||players<1||players>10)fail(400,'PLAYERS','Выбери от 1 до 10 участников');
+    if(!Number.isInteger(days)||days<1||days>31)fail(400,'DAYS','Неверный период календаря');
+    const last=offset(input.date,days-1),data=await source(input.date,last,input.refresh==='1',excludeSourceId);
+    return {timezone:'Asia/Barnaul',stepMinutes:15,dates:Array.from({length:days},(_,i)=>offset(input.date,i)).filter(date=>date<=dateAt(now()+60*86400000)&&data.metadata.dates.includes(date)).map(date=>({date,slots:daySlots(date,format,players,data,exclude)}))};
+  }
+  async function catalog(){await client.metadata();return {provider:'Booking Widget',capacity:10,timezone:'Asia/Barnaul',formats:formats.map(row=>({...row,id:row.key}))};}
+  async function enqueue(input,{importSourceId}={}){
+    if(!uuid(input.requestId)||!/^[a-f0-9]{64}$/.test(input.clientToken||''))fail(400,'REQUEST','Обнови страницу и попробуй снова');
+    const ownerHash=hash(input.clientToken),previous=db.prepare('SELECT * FROM widget_requests WHERE request_id=?').get(input.requestId);
+    if(previous){if(previous.owner_hash!==ownerHash)fail(409,'DUPLICATE','Такая запись уже отправлена');return publicRow(previous);}
+    if(!importSourceId&&(input.consent!==true||input.terms!==true||input.website))fail(400,'CONSENT','Подтверди условия посещения и обработку записи');
+    const phone=normalizePhone(input.phone),name=String(input.name||'').trim(),email=String(input.email||'').trim(),message=String(input.message||'').trim();
+    const format=definition(input.format),players=Number(input.players);
+    if(name.length<2||name.length>80||/[<>\x00-\x1f]/.test(name))fail(400,'NAME','Укажи имя от 2 до 80 символов');
+    if(email&&(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))fail(400,'EMAIL','Проверь адрес email');
+    if(message.length>500||/[\x00-\x08]/.test(message))fail(400,'MESSAGE','Сократи пожелания до 500 символов');
+    if(!Number.isInteger(players)||players<1||players>10)fail(400,'PLAYERS','Выбери от 1 до 10 участников');
+    if(!/^\d{2}:(?:00|15|30|45)$/.test(input.time||''))fail(400,'TIME','Выбери время с шагом 15 минут');
+    const slot=(await availability({...input,players},input.requestId,importSourceId)).dates[0]?.slots.find(row=>row.start===input.time);
+    if(!slot?.canBook)fail(409,'CAPACITY','На это время недостаточно свободных мест. Обнови расписание');
+    const start=slotToUtc(input.date,input.time,'Asia/Barnaul'),end=slotToUtc(input.date,slot.end,'Asia/Barnaul');
+    const offer=input.promoId&&promo?promo.forBooking({id:input.promoId,clientToken:input.clientToken,phone}):null;
+    if(input.promoId&&!offer)fail(400,'PROMO','Скидка недоступна');
+    if(offer&&Date.parse(start)>Date.parse(offer.expiresAt))fail(400,'PROMO_DATE','Выбери посещение до окончания действия скидки');
+    if(offer&&db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='site_bookings'").get()&&db.prepare("SELECT request_id FROM site_bookings WHERE promo_id=? AND state!='rejected'").get(offer.id))fail(409,'PROMO_USED','Скидка уже использована');
+    const quote=bookingQuote(slot.priceMinor,1,offer?.discountPercent||0);
+    const payload={requestId:input.requestId,format:format.key,service:format.name,duration:format.duration,date:input.date,time:input.time,players,seats:format.shared?players:10,
+      name,phone,email,message,callback:input.callback===true,quote,start,end,discountPercent:offer?.discountPercent||0,promoId:offer?.id||null,importSourceId};
+    const fingerprint=hash([phone,input.date,input.time,format.key].join('|'));
+    try{db.prepare('INSERT INTO widget_requests(request_id,owner_hash,fingerprint,promo_id,state,payload,created_at) VALUES(?,?,?,?,?,?,?)').run(input.requestId,ownerHash,fingerprint,offer?.id||null,'queued',JSON.stringify(payload),now());}
+    catch{
+      const row=db.prepare("SELECT * FROM widget_requests WHERE state!='rejected' AND (fingerprint=? OR promo_id=?)").get(fingerprint,offer?.id||null);
+      if(!row||row.owner_hash!==ownerHash)fail(409,'DUPLICATE','Запрос уже отправлен. Уточни его у администратора');
+      if(JSON.parse(row.payload).players!==players)fail(409,'DUPLICATE','На это время уже оформлена заявка с другим количеством участников');
+      return publicRow(row);
+    }
+    if(autoWork)wake();return status(input);
+  }
+  async function deliver(){
+    while(!closing){
+      const row=db.prepare("SELECT * FROM widget_requests WHERE state='queued' ORDER BY created_at LIMIT 1").get();if(!row)return;
+      const payload=JSON.parse(row.payload);
+      let attempted=false;
+      const claimed=db.prepare("UPDATE widget_requests SET state='sending' WHERE request_id=? AND state='queued'").run(row.request_id);
+      if(!claimed.changes)continue;
+      try{
+        const slot=(await availability({...payload,format:payload.format,players:payload.players},row.request_id,payload.importSourceId)).dates[0]?.slots.find(slot=>slot.start===payload.time);
+        if(!slot?.canBook){db.prepare("UPDATE widget_requests SET state='rejected' WHERE request_id=?").run(row.request_id);continue;}
+        for(let seat=0;seat<payload.seats;seat++){
+          const comment=[payload.importSourceId?'Служебный перенос из BookNow '+payload.importSourceId+', без передачи контактов клиента.':'Заявка с сайта. Условия посещения и обработка данных подтверждены.',
+            `Общая заявка ${row.request_id}. Место ${seat+1} из ${payload.seats}.`,`${payload.service}. Участников: ${payload.players}. ${payload.date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}.`,
+            payload.importSourceId?'Сохраняются условия и стоимость исходной брони в BookNow. Это перенос занятости, не новый заказ.':`Стоимость всей заявки: ${payload.quote.baseLabel}. К оплате: ${payload.quote.totalLabel}.`,payload.discountPercent?`Бонус ${payload.promoId}: ${payload.discountPercent}%. Администратор проверяет номер и применяет скидку вручную.`:'',payload.message].filter(Boolean).join('\n');
+          attempted=true;await client.reserve({...payload,comment});
+          db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(seat+1,row.request_id);
+        }
+        const result={id:row.request_id,requestId:row.request_id,provider:'Booking Widget',service:payload.service,start:payload.start,end:payload.end,timezone:'Asia/Barnaul',durationMinutes:payload.duration,
+          slotsCount:1,quantity:payload.seats,guests:payload.players,discountPercent:payload.discountPercent,promoId:payload.promoId,quote:payload.quote,priceLabel:payload.quote.totalLabel};
+        db.exec('BEGIN IMMEDIATE');
+        try{
+          db.prepare("UPDATE widget_requests SET state='confirmed',result=? WHERE request_id=?").run(JSON.stringify(result),row.request_id);
+          if(payload.importSourceId)db.prepare('INSERT OR REPLACE INTO widget_legacy VALUES(?,?)').run(payload.importSourceId,row.request_id);
+          else notifications?.enqueue(row.request_id,bookingNotification({...payload,guests:payload.players},result),db);
+          db.exec('COMMIT');
+        }catch(error){db.exec('ROLLBACK');throw error;}
+        notifications?.wake();
+      }catch(error){
+        const current=db.prepare('SELECT progress FROM widget_requests WHERE request_id=?').get(row.request_id);
+        db.prepare('UPDATE widget_requests SET state=? WHERE request_id=?').run(!attempted?'rejected':error.definite?(current.progress?'partial':'rejected'):'uncertain',row.request_id);
+      }
+    }
+  }
+  function flush(){if(closing)return Promise.resolve();if(working)return working;working=deliver().finally(()=>{working=null;if(closing)db.close();});return working;}
+  function wake(){queueMicrotask(()=>void flush().catch(()=>console.error('Widget booking queue unavailable')));}
+  function close(){closing=true;if(!working)db.close();}
+  return {catalog,availability,enqueue,status,flush,wake,close};
+}

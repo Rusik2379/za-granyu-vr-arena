@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {createWidgetService} from './booking-widget-service.mjs';
+import {WidgetError} from './booking-widget-client.mjs';
+import {createSiteServer} from './site-server.mjs';
+
+function setup(t,extra={}){
+  const directory=mkdtempSync(join(tmpdir(),'zg-widget-')),calls=[],rows=[];
+  const dates=['2026-11-29','2026-11-30','2026-12-01'];
+  const client={async metadata(){return {capacity:10,timezone:'Asia/Barnaul',leadMinutes:0,dates,timetable:{dates:{},days:Object.fromEntries([1,2,3,4,5,6,7].map(day=>[day,[['10:00:00','21:00:00']]]))}};},async books(){return [...rows];},async reserve(payload){calls.push(payload);rows.push({date:payload.date,start:payload.time,duration:payload.duration,quantity:1});return {confirmed:true};}};
+  const options={client,databasePath:join(directory,'booking.sqlite'),secret:'test-widget-secret-'.repeat(3),now:()=>Date.parse('2026-11-29T03:00:00Z'),autoWork:false,...extra};
+  let service=createWidgetService(options);
+  t.after(()=>{service.close();rmSync(directory,{recursive:true,force:true});});
+  const input=()=>({requestId:randomUUID(),clientToken:'b'.repeat(64),format:'game',date:'2026-11-30',time:'15:15',players:2,name:'ТЕСТ записи',phone:'+79991112233',terms:true,consent:true});
+  return {client,calls,rows,input,get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
+}
+
+test('a company of two consumes two seats at the same start and leaves eight',async t=>{
+ const f=setup(t),input=f.input();
+ assert.equal((await f.service.enqueue(input)).state,'queued');await f.service.flush();
+ const status=f.service.status(input);assert.equal(status.state,'confirmed');assert.equal(status.booking.guests,2);assert.equal(status.booking.slotsCount,1);
+ assert.equal(status.booking.quote.baseMinor,180000); // Monday, 900 per player.
+ assert.equal(f.calls.length,2);assert.deepEqual(f.calls.map(row=>[row.time,row.duration]),[['15:15',60],['15:15',60]]);
+ const slot=(await f.service.availability({...input,format:'game',players:8})).dates[0].slots.find(row=>row.start==='15:15');
+ assert.equal(slot.remaining,8);assert.equal(slot.canBook,true);
+ const tooMany=(await f.service.availability({...input,format:'game',players:9})).dates[0].slots.find(row=>row.start==='15:15');assert.equal(tooMany.canBook,false);
+ assert.equal((await f.service.enqueue({...input,requestId:randomUUID()})).state,'confirmed');await f.service.flush();assert.equal(f.calls.length,2);
+});
+
+test('a three-hour private package occupies all ten seats in one continuous interval',async t=>{
+ const f=setup(t),input={...f.input(),format:'maximum',players:3};
+ await f.service.enqueue(input);await f.service.flush();
+ assert.equal(f.calls.length,10);assert.ok(f.calls.every(row=>row.time==='15:15'&&row.duration===180));
+ const result=f.service.status(input).booking;assert.equal(result.quantity,10);assert.equal(result.guests,3);assert.equal(result.durationMinutes,180);
+ const day=(await f.service.availability({...input,format:'game',players:1})).dates[0];
+ for(const start of ['15:00','15:15','16:00','17:30','18:00'])assert.equal(day.slots.find(row=>row.start===start).remaining,0);
+ assert.equal(day.slots.find(row=>row.start==='18:15').remaining,10);
+});
+
+test('quarter-hour starts include the provider last-start boundary and remove elapsed starts',async t=>{
+ const f=setup(t);
+ const day=(await f.service.availability({...f.input(),date:'2026-11-29',players:1})).dates[0];
+ assert.equal(day.slots[0].start,'10:15');assert.equal(day.slots.at(-1).start,'21:00');
+ const long=(await f.service.availability({...f.input(),format:'maximum'})).dates[0];assert.equal(long.slots.at(-1).start,'19:00');
+ await assert.rejects(f.service.enqueue({...f.input(),time:'15:10'}),{code:'TIME'});
+});
+
+test('pending seats participate in capacity checks and duplicate retries do not reserve again',async t=>{
+ const f=setup(t),input={...f.input(),players:9};
+ await f.service.enqueue(input);
+ await assert.rejects(f.service.enqueue({...f.input(),phone:'+79991112244'}),{code:'CAPACITY'});
+ await f.service.flush();assert.equal(f.calls.length,9);f.restart();
+ assert.equal((await f.service.enqueue(input)).state,'confirmed');await f.service.flush();assert.equal(f.calls.length,9);
+ await assert.rejects(f.service.enqueue({...f.input(),players:1}),{code:'DUPLICATE'});
+});
+
+test('a lost response becomes uncertain and is never retried automatically',async t=>{
+ const f=setup(t);f.client.reserve=async payload=>{f.calls.push(payload);f.rows.push({date:payload.date,start:payload.time,duration:payload.duration,quantity:1});throw new WidgetError('Lost response');};
+ const input=f.input();await f.service.enqueue(input);await f.service.flush();assert.equal(f.service.status(input).state,'uncertain');
+ f.restart();await f.service.flush();await f.service.enqueue(input);assert.equal(f.calls.length,1);
+ assert.throws(()=>f.service.status({...input,clientToken:'c'.repeat(64)}),{code:'REQUEST'});
+});
+
+test('partial provider rejection is reported as partial, never as a complete company booking',async t=>{
+ const f=setup(t),reserve=f.client.reserve;f.client.reserve=async payload=>{if(f.calls.length)throw new WidgetError('Full',true);return reserve(payload);};
+ const input=f.input();await f.service.enqueue(input);await f.service.flush();const result=f.service.status(input);
+ assert.equal(result.state,'partial');assert.equal(result.confirmedSeats,1);assert.equal(result.booking,undefined);await f.service.flush();assert.equal(f.calls.length,1);
+});
+
+test('a legacy import is counted once after migration and never transmits customer contacts',async t=>{
+ const sourceId=randomUUID(),old={sourceId,date:'2026-11-30',start:'15:15',duration:60,quantity:2};
+ const f=setup(t,{legacy:async()=>[old]}),input={...f.input(),phone:'+79132570033',name:'Служебный перенос',terms:false,consent:false};
+ assert.equal((await f.service.availability(input)).dates[0].slots.find(slot=>slot.start==='15:15').remaining,8);
+ await f.service.enqueue(input,{importSourceId:sourceId});await f.service.flush();
+ assert.equal(f.service.status(input).state,'confirmed');assert.equal(f.calls.length,2);assert.ok(f.calls.every(call=>call.phone==='+79132570033'&&call.comment.includes(sourceId)));
+ assert.equal((await f.service.availability(input)).dates[0].slots.find(slot=>slot.start==='15:15').remaining,8);
+});
+
+test('the HTTP adapter exposes sanitized availability and accepts only consented same-origin jobs',async t=>{
+ const f=setup(t),server=createSiteServer({widgetClient:f.client,databasePath:':memory:',secret:'http-widget-test-'.repeat(4),origins:['https://arena.example']});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const base='http://127.0.0.1:'+server.address().port;
+ const config=await(await fetch(base+'/booking/config.js')).text();assert.match(config,/"managed":true/);assert.doesNotMatch(config,/Stariy|LOGIN|token/);
+ const catalog=await(await fetch(base+'/api/widget/catalog')).json();assert.equal(catalog.formats.length,4);
+ const input={...f.input(),date:new Date(Date.now()+86400000).toISOString().slice(0,10),terms:false};
+ const result=await fetch(base+'/api/widget/create',{method:'POST',headers:{Origin:'https://arena.example','Content-Type':'application/json'},body:JSON.stringify(input)});
+ assert.equal(result.status,400);assert.equal(f.calls.length,0);
+});

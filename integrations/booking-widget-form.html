@@ -1,0 +1,28 @@
+<!-- Paste into Booking Widget → Codes and templates → Booking form.
+     Capacity, available dates and seats per booking are configured in the account.
+     Keep the provider placeholders, input IDs and its server-side validation. -->
+<style>
+.booking-widget-overlay{background:rgba(2,5,12,.88);font-family:Manrope,Arial,sans-serif;color:#f5f7fc}
+.booking-widget-content{background:#10141f;border:1px solid #2a3850;border-top:3px solid #ff3048;border-radius:0;max-width:720px;width:calc(100% - 32px);padding:30px;box-sizing:border-box}
+.booking-widget-content *{box-sizing:border-box}.booking-widget-content label{display:block;font-size:14px;color:#bbcae0;margin-bottom:8px}.zg-widget-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px 18px}.zg-widget-full{grid-column:1/-1}
+.booking-widget-content input:not([type=checkbox]):not([type=submit]),.booking-widget-content select,.booking-widget-content textarea{display:block;background:#090f18;color:#fff;border:1px solid #34445f;border-radius:0;padding:13px;width:100%;font:16px Manrope,Arial,sans-serif;min-height:49px}.booking-widget-content input:focus,.booking-widget-content select:focus,.booking-widget-content textarea:focus{outline:2px solid #088fff;outline-offset:2px}
+.zg-widget-time,.zg-widget-duration{display:flex;align-items:center;gap:10px}.zg-widget-time select,.zg-widget-duration input{flex:1;width:0!important}.booking-widget-comment{height:90px;resize:vertical}.booking-widget-submit{background:#ff3048;color:#fff;border:0;padding:16px;width:100%;font:800 16px Manrope,Arial,sans-serif;cursor:pointer;margin-top:22px}.booking-widget-submit[disabled]{opacity:.4;cursor:wait}.booking-widget-overlay-close{color:#fff;font-size:28px;position:fixed;top:16px;right:20px;cursor:pointer}.booking-widget-no-timeblock{padding:16px;border:1px solid #643043;background:#281721;color:#ffb4c0;margin-block:16px}.booking-widget-error-message{color:#ff9cae;font-size:12px;margin-top:6px}.booking-widget-content .error{border-color:#ff3048!important;background:#25111c!important}
+.zg-widget-title{font:800 25px Manrope,Arial,sans-serif;margin:0 0 8px}.zg-widget-intro{color:#91a7c5;margin:0 0 25px;font-size:14px}.zg-widget-rules{font-size:12px;color:#95abc9;line-height:1.8}.zg-widget-rules a{color:#bfd8f7}.zg-widget-rules input{accent-color:#ff3048}.zg-widget-credit{font-size:11px;text-align:right;margin-top:18px;color:#6f85a3}.zg-widget-credit a{color:#97b9df}
+@media(max-width:540px){.booking-widget-content{padding:25px 18px}.zg-widget-grid{grid-template-columns:1fr}.zg-widget-full{grid-column:auto}}
+</style>
+<h2 class="zg-widget-title">ЗАБРОНИРУЙ СВОЮ ИГРУ</h2>
+<p class="zg-widget-intro">За Гранью · VR-арена в Барнауле</p>
+<div class="zg-widget-grid">
+  <div class="zg-widget-full"><label>Арена</label>{OFFICE}</div>
+  <div class="zg-widget-full"><label>Формат посещения</label>{ITEMS}</div>
+  <div><label>Дата игры</label>{DAY}</div>
+  <div id="booking-widget-timeblock"><label>Время начала</label><div class="zg-widget-time">{HOUR}<span>:</span>{MINUTE}</div></div>
+  <div class="zg-widget-full"><label>Длительность выбранного формата</label><div class="zg-widget-duration">{PERIOD_HOUR}<span>ч.</span>{PERIOD_MINUTE}<span>мин.</span></div></div>
+  <div><label>Твоё имя</label>{NAME}</div><div><label>Номер телефона</label>{PHONE}</div>
+  <div class="zg-widget-full"><label>Email</label>{EMAIL}</div>
+  <div class="zg-widget-full"><label>Пожелания</label>{COMMENT}</div>
+</div>
+<div id="booking-widget-no-timeblock" class="booking-widget-no-timeblock" style="display:none">На эту дату нет доступного времени. Выбери другой день.</div>
+<div class="zg-widget-rules">{RULES}</div>
+<input type="submit" id="booking-widget-submit" class="booking-widget-submit" value="Забронировать игру">
+<div id="booking-widget-copyright" class="zg-widget-credit">Powered by © <a href="https://booking-widget.ru/" target="_blank" rel="noopener">booking-widget.ru</a></div>

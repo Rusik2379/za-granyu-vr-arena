@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080a10">
+  <meta name="description" content="Выбери формат, дату и время игры на VR-арене «За Гранью» в Барнауле.">
+  <title>Забронировать игру — За Гранью</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/booking/flow.css">
+  <script src="/booking/config.js"></script>
+  <script src="/booking/model.js"></script>
+  <script src="/booking/flow.js" defer></script>
+  <script src="/phone-mask.js" defer></script>
+</head>
+<body class="reservation-page">
+  <a class="skip" href="#main">К бронированию</a>
+  <header class="reservation-header"><div class="reservation-wrap"><a class="reservation-brand" href="/"><img src="/assets/za-granyu-logo-transparent.png" alt="За Гранью — VR-арена" width="2172" height="724"></a><a class="reservation-home" href="/">На главную</a><a class="reservation-phone" href="tel:+79132570033">+7 (913) 257-00-33</a></div></header>
+  <main class="reservation-wrap" id="main">
+    <div class="reservation-heading"><div><p class="reservation-eyebrow">Барнаул · VR-арена</p><h1>ТВОЯ ИГРА.<br><em>ТВОЁ ВРЕМЯ.</em></h1></div><p>Выбери формат и свободное время.<br>Игру подберём вместе на арене.</p></div>
+    <div class="reservation-layout">
+      <div class="reservation-main">
+        <nav class="reservation-tabs" aria-label="Шаги бронирования" role="tablist"><button id="reservation-tab-0" type="button" role="tab" aria-controls="reservation-panel-0" aria-selected="true" tabindex="0" data-tab="0"><span class="tab-mark">01</span>Игра и участники</button><button id="reservation-tab-1" type="button" role="tab" aria-controls="reservation-panel-1" aria-selected="false" tabindex="-1" data-tab="1"><span class="tab-mark">02</span>Дата и время</button><button id="reservation-tab-2" type="button" role="tab" aria-controls="reservation-panel-2" aria-selected="false" tabindex="-1" data-tab="2"><span class="tab-mark">03</span>Ваши данные</button></nav>
+        <div id="reservation-root" class="reservation-card" aria-live="polite"><div class="reservation-loading"><span class="loading-ring" aria-hidden="true"></span><h2>Загружаем расписание</h2><p>Сейчас покажем доступные форматы и время.</p></div></div>
+        <noscript><p class="reservation-error">Для онлайн-записи нужен JavaScript. Позвоните <a href="tel:+79132570033">+7 (913) 257-00-33</a>.</p></noscript>
+      </div>
+      <aside class="reservation-summary" aria-labelledby="reservation-summary-title"><div class="summary-art" aria-hidden="true"><img src="/assets/za-granyu-logo-transparent.png" alt="" width="2172" height="724"></div><div class="summary-body"><p class="reservation-eyebrow">Твоё приключение</p><h2 id="reservation-summary-title">ТВОЯ БРОНЬ</h2><dl><div><dt>Формат</dt><dd data-summary="format">Выбери формат</dd></div><div><dt>Участники</dt><dd data-summary="players">1 игрок</dd></div><div><dt>Дата</dt><dd data-summary="date">Пока не выбрана</dd></div><div><dt>Начало и конец</dt><dd data-summary="time">Пока не выбраны</dd></div></dl><div class="summary-price"><span>Стоимость</span><strong data-summary="price">Выбери формат</strong><small>Окончательную стоимость подтвердит администратор.</small></div><p class="summary-location">Красноармейский, 51а<br>ТЦ «Гулливер» · Барнаул</p><p class="summary-arrival">Приходи за 15 минут до начала. Инструктор поможет с оборудованием.</p></div></aside>
+    </div>
+    <div class="reservation-footer"><span>Ежедневно · 10:00–22:00 · От 7 лет</span><div><a href="/terms/" target="_blank" rel="noopener">Условия посещения</a><a href="/privacy/" target="_blank" rel="noopener">Политика обработки данных</a></div></div>
+  </main>
+  <div id="provider-bootstrap" hidden aria-hidden="true">
+    <script src="/booking/native.js"></script>
+  </div>
+</body>
+</html>

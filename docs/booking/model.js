@@ -35,7 +35,19 @@
     for(const [,delta] of events){occupied+=delta;maximum=Math.max(maximum,occupied);}
     return Math.max(0,capacity-maximum);
   }
-  const api=Object.freeze({minutes,clock,starts,remaining});
+  function hourGroups(slots){
+    const groups=new Map();
+    for(const slot of slots||[]){
+      if(!Number.isFinite(minutes(slot.start))||Number(slot.start.slice(3))%15)continue;
+      const hour=slot.start.slice(0,2);
+      if(!groups.has(hour))groups.set(hour,{hour,slots:[],available:0,maxRemaining:0});
+      const group=groups.get(hour);group.slots.push(slot);
+      group.maxRemaining=Math.max(group.maxRemaining,slot.remaining||0);
+      if(slot.canBook)group.available++;
+    }
+    return [...groups.values()].sort((a,b)=>a.hour.localeCompare(b.hour));
+  }
+  const api=Object.freeze({minutes,clock,starts,remaining,hourGroups});
   if(typeof module!=='undefined' && module.exports)module.exports=api;
   if(typeof window!=='undefined')window.ZGWidgetModel=api;
 })();

@@ -34,3 +34,18 @@ test('a headset must be free for the complete session, even when simultaneous oc
  assert.equal(model.remaining({start:'15:00',duration:60,capacity:10,bookings,resourceIds}),0);
  assert.equal(model.remaining({start:'15:30',duration:60,capacity:10,bookings,resourceIds}),5);
 });
+
+test('hour groups retain exact quarter starts and distinguish capacity from bookability',()=>{
+ const groups=model.hourGroups([
+  {start:'15:00',remaining:8,canBook:false},{start:'15:15',remaining:10,canBook:true},
+  {start:'15:30',remaining:8,canBook:false},{start:'15:45',remaining:9,canBook:true},
+  {start:'16:00',remaining:8,canBook:false},{start:'16:10',remaining:10,canBook:true}
+ ]);
+ assert.deepEqual(groups.map(group=>[group.hour,group.available,group.maxRemaining]),[['15',2,10],['16',0,8]]);
+ assert.deepEqual(groups[0].slots.map(slot=>slot.start),['15:00','15:15','15:30','15:45']);
+});
+
+test('the final opening hour does not invent quarter-hour starts beyond closing',()=>{
+ const group=model.hourGroups([{start:'21:00',remaining:10,canBook:true}])[0];
+ assert.equal(group.available,1);assert.deepEqual(group.slots.map(slot=>slot.start),['21:00']);
+});

@@ -71,7 +71,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
   }
   async function availability(input,exclude,excludeSourceId){
     validateDate(input.date);
-    const format=definition(input.format),players=Number(input.players||1),days=Number(input.days||1);
+    const format=definition(input.format),players=format.shared?Number(input.players||1):1,days=Number(input.days||1);
     if(!Number.isInteger(players)||players<1||players>10)fail(400,'PLAYERS','Выбери от 1 до 10 участников');
     if(!Number.isInteger(days)||days<1||days>31)fail(400,'DAYS','Неверный период календаря');
     const last=offset(input.date,days-1),data=await source(input.date,last,input.refresh==='1',excludeSourceId);
@@ -84,11 +84,11 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     if(previous){if(previous.owner_hash!==ownerHash)fail(409,'DUPLICATE','Такая запись уже отправлена');return publicRow(previous);}
     if(!importSourceId&&(input.consent!==true||input.terms!==true||input.website))fail(400,'CONSENT','Подтверди условия посещения и обработку записи');
     const phone=normalizePhone(input.phone),name=String(input.name||'').trim(),email=String(input.email||'').trim(),message=String(input.message||'').trim();
-    const format=definition(input.format),players=Number(input.players);
+    const format=definition(input.format),players=format.shared?Number(input.players):null;
     if(name.length<2||name.length>80||/[<>\x00-\x1f]/.test(name))fail(400,'NAME','Укажи имя от 2 до 80 символов');
     if(email&&(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))fail(400,'EMAIL','Проверь адрес email');
     if(message.length>500||/[\x00-\x08]/.test(message))fail(400,'MESSAGE','Сократи пожелания до 500 символов');
-    if(!Number.isInteger(players)||players<1||players>10)fail(400,'PLAYERS','Выбери от 1 до 10 участников');
+    if(format.shared&&(!Number.isInteger(players)||players<1||players>10))fail(400,'PLAYERS','Выбери от 1 до 10 участников');
     if(!/^\d{2}:(?:00|15|30|45)$/.test(input.time||''))fail(400,'TIME','Выбери время с шагом 15 минут');
     const slot=(await availability({...input,players},input.requestId,importSourceId)).dates[0]?.slots.find(row=>row.start===input.time);
     if(!slot?.canBook)fail(409,'CAPACITY','На это время недостаточно свободных мест. Обнови расписание');
@@ -105,7 +105,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     catch{
       const row=db.prepare("SELECT * FROM widget_requests WHERE state!='rejected' AND (fingerprint=? OR promo_id=?)").get(fingerprint,offer?.id||null);
       if(!row||row.owner_hash!==ownerHash)fail(409,'DUPLICATE','Запрос уже отправлен. Уточни его у администратора');
-      if(JSON.parse(row.payload).players!==players)fail(409,'DUPLICATE','На это время уже оформлена заявка с другим количеством участников');
+      if(format.shared&&JSON.parse(row.payload).players!==players)fail(409,'DUPLICATE','На это время уже оформлена заявка с другим количеством участников');
       return publicRow(row);
     }
     if(autoWork)wake();return status(input);
@@ -122,13 +122,13 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
         if(!slot?.canBook){db.prepare("UPDATE widget_requests SET state='rejected' WHERE request_id=?").run(row.request_id);continue;}
         for(let seat=0;seat<payload.seats;seat++){
           const comment=[payload.importSourceId?'Служебный перенос из BookNow '+payload.importSourceId+', без передачи контактов клиента.':'Заявка с сайта. Условия посещения и обработка данных подтверждены.',
-            `Общая заявка ${row.request_id}. Место ${seat+1} из ${payload.seats}.`,`${payload.service}. Участников: ${payload.players}. ${payload.date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}.`,
+            `Общая заявка ${row.request_id}. Место ${seat+1} из ${payload.seats}.`,`${payload.service}. ${definition(payload.format).shared?'Участников: '+payload.players:'Один закрытый пакет на всю арену, до 10 игроков'}. ${payload.date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}.`,
             payload.importSourceId?'Сохраняются условия и стоимость исходной брони в BookNow. Это перенос занятости, не новый заказ.':`Стоимость всей заявки: ${payload.quote.baseLabel}. К оплате: ${payload.quote.totalLabel}.`,payload.discountPercent?`Бонус ${payload.promoId}: ${payload.discountPercent}%. Администратор проверяет номер и применяет скидку вручную.`:'',payload.message].filter(Boolean).join('\n');
           attempted=true;await client.reserve({...payload,comment});
           db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(seat+1,row.request_id);
         }
         const result={id:row.request_id,requestId:row.request_id,provider:'Booking Widget',service:payload.service,start:payload.start,end:payload.end,timezone:'Asia/Barnaul',durationMinutes:payload.duration,
-          slotsCount:1,quantity:payload.seats,guests:payload.players,discountPercent:payload.discountPercent,promoId:payload.promoId,quote:payload.quote,priceLabel:payload.quote.totalLabel};
+          slotsCount:1,quantity:payload.seats,guests:definition(payload.format).shared?payload.players:null,arenaExclusive:!definition(payload.format).shared,discountPercent:payload.discountPercent,promoId:payload.promoId,quote:payload.quote,priceLabel:payload.quote.totalLabel};
         db.exec('BEGIN IMMEDIATE');
         try{
           db.prepare("UPDATE widget_requests SET state='confirmed',result=? WHERE request_id=?").run(JSON.stringify(result),row.request_id);

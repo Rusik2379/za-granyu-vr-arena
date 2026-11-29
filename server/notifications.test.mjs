@@ -41,3 +41,10 @@ test('a booking notification states the real interval and keeps a manual discoun
  assert.equal(payload.budget,'2 400 ₽');assert.match(payload.description,/2 280 ₽/);assert.match(payload.description,/администратор/);
  assert.equal(payload.fields['BookNow ID'],'crm-id');
 });
+
+test('a private arena notification describes a package without inventing a guest count',()=>{
+ const payload=bookingNotification({name:'Тест',phone:'+79132570033',guests:null},
+  {id:'widget-id',requestId:'private-request',provider:'Booking Widget',service:'Командная игра',arenaExclusive:true,start:'2026-11-30T08:15:00Z',end:'2026-11-30T09:15:00Z',timezone:'Asia/Barnaul',durationMinutes:60,priceLabel:'8 000 ₽'});
+ assert.equal(payload.fields['Бронирование'],'Арена целиком · до 10 игроков');
+ assert.equal(Object.hasOwn(payload.fields,'Гостей'),false);assert.equal(payload.budget,'8 000 ₽');
+});

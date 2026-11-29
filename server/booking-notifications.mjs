@@ -13,7 +13,7 @@ export function bookingNotification(input,result) {
     service:result.service,budget:result.priceLabel||null,city:'Барнаул',source:'za-granyu22.ru',page_url:result.provider==='Booking Widget'?'https://za-granyu22.ru/booking/':'https://za-granyu22.ru/#booking',
     description:[`${day}, ${period} (Барнаул).`,input.message,
       discount?`Колесо: скидка ${discount}%. ${result.quote?'Предварительно со скидкой '+result.quote.totalLabel+'. ':''}Скидку в сумме заказа ${result.provider||'BookNow'} применяет администратор.`:''].filter(Boolean).join('\n'),
-    fields:{'Дата игры':day,'Время игры':period,'Гостей':Number(input.guests||1),'Длительность, мин':result.durationMinutes,
+    fields:{'Дата игры':day,'Время игры':period,...(result.arenaExclusive?{'Бронирование':'Арена целиком · до 10 игроков'}:{'Гостей':Number(input.guests||1)}),'Длительность, мин':result.durationMinutes,
       'Скидка':discount+'%',[result.provider==='Booking Widget'?'Заявка Booking Widget':'BookNow ID']:result.id,'Номер запроса':result.requestId,'Перезвонить':input.callback===true}
   };
 }

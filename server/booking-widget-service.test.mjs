@@ -35,10 +35,38 @@ test('a three-hour private package occupies all ten seats in one continuous inte
  const f=setup(t),input={...f.input(),format:'maximum',players:3};
  await f.service.enqueue(input);await f.service.flush();
  assert.equal(f.calls.length,10);assert.ok(f.calls.every(row=>row.time==='15:15'&&row.duration===180));
- const result=f.service.status(input).booking;assert.equal(result.quantity,10);assert.equal(result.guests,3);assert.equal(result.durationMinutes,180);
+ const result=f.service.status(input).booking;assert.equal(result.quantity,10);assert.equal(result.guests,null);assert.equal(result.arenaExclusive,true);assert.equal(result.durationMinutes,180);
  const day=(await f.service.availability({...input,format:'game',players:1})).dates[0];
  for(const start of ['15:00','15:15','16:00','17:30','18:00'])assert.equal(day.slots.find(row=>row.start===start).remaining,0);
  assert.equal(day.slots.find(row=>row.start==='18:15').remaining,10);
+});
+
+for(const [format,duration,total] of [['team',60,800000],['basic',120,1200000],['maximum',180,1700000]])test(format+' is one private package without a guest count and still blocks the complete arena',async t=>{
+ const f=setup(t),input={...f.input(),format};delete input.players;
+ await f.service.enqueue(input);await f.service.flush();
+ const result=f.service.status(input).booking;
+ assert.equal(result.arenaExclusive,true);assert.equal(result.guests,null);assert.equal(result.slotsCount,1);
+ assert.equal(result.quote.baseMinor,total);assert.equal(result.durationMinutes,duration);assert.equal(f.calls.length,10);
+ assert.ok(f.calls.every(row=>row.players===null&&row.comment.includes('Один закрытый пакет на всю арену')&&!row.comment.includes('Участников:')));
+ const slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
+ assert.equal(slot.remaining,0);
+ // An old client sending its previous player counter must not change the package or create another job.
+ const duplicate=await f.service.enqueue({...input,players:8});
+ assert.equal(duplicate.state,'confirmed');await f.service.flush();assert.equal(f.calls.length,10);
+});
+
+test('shared play still requires a valid explicit participant count',async t=>{
+ const f=setup(t),input=f.input();delete input.players;
+ await assert.rejects(f.service.enqueue(input),{code:'PLAYERS'});
+ await assert.rejects(f.service.enqueue({...input,players:11}),{code:'PLAYERS'});
+ assert.equal(f.calls.length,0);
+});
+
+test('a stale private-package counter does not affect price or the number of blocked seats',async t=>{
+ const f=setup(t),input={...f.input(),format:'team',players:99};
+ await f.service.enqueue(input);await f.service.flush();
+ const result=f.service.status(input).booking;
+ assert.equal(result.guests,null);assert.equal(result.quote.baseMinor,800000);assert.equal(f.calls.length,10);
 });
 
 test('quarter-hour starts include the provider last-start boundary and remove elapsed starts',async t=>{

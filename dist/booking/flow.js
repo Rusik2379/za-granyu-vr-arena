@@ -299,7 +299,7 @@
   async function track(result){
     for(let attempt=0;attempt<90;attempt++){
       if(result.state==='confirmed'){success(result.booking);return;}
-      if(result.state==='rejected'){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();issue('Время изменилось или запись не принята. Обнови расписание и выбери сеанс ещё раз.');return;}
+      if(['rejected','cancelled'].includes(result.state)){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();issue(result.state==='cancelled'?'Прежняя запись отменена в CRM. Обнови расписание и выбери сеанс для новой заявки.':'Время изменилось или запись не принята. Обнови расписание и выбери сеанс ещё раз.');return;}
       if(['partial','uncertain'].includes(result.state)){issue(result.message);return;}
       issue(selected().shared?'Бронируем места: '+result.confirmedSeats+' из '+result.seats+'. Пожалуйста, дождись подтверждения.':'Бронируем арену для вашей компании. Пожалуйста, дождись подтверждения.');
       await new Promise(resolve=>setTimeout(resolve,2000));

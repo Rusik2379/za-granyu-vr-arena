@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {createWidgetService,widgetBookingComment} from './booking-widget-service.mjs';
 import {WidgetError} from './booking-widget-client.mjs';
 import {createSiteServer} from './site-server.mjs';
@@ -21,8 +22,32 @@ function setup(t,extra={}){
   let service=createWidgetService(options);
   t.after(()=>{service.close();rmSync(directory,{recursive:true,force:true});});
   const input=()=>({requestId:randomUUID(),clientToken:'b'.repeat(64),format:'game',date:'2026-11-30',time:'15:15',players:2,name:'ТЕСТ записи',phone:'+79991112233',terms:true,consent:true});
-  return {client,calls,rows,input,advance(ms){instant+=ms;},get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
+  return {client,calls,rows,input,databasePath:options.databasePath,advance(ms){instant+=ms;},get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
 }
+
+test('an existing private package without an anchor blocks shared play and follows CRM removal',async t=>{
+ const f=setup(t),input={...f.input(),format:'maximum'};
+ await f.service.enqueue(input);await f.service.flush();
+ const db=new DatabaseSync(f.databasePath);db.exec('DELETE FROM widget_exclusive_reservations');db.close();
+ f.advance(30001);f.restart();
+ for(const players of [1,2,3]){
+  const slot=(await f.service.availability({...input,format:'game',players})).dates[0].slots.find(s=>s.start==='16:00');
+  assert.equal(slot.remaining,0);assert.equal(slot.canBook,false);
+ }
+ f.rows.length=0;
+ assert.equal((await f.service.availability({...input,format:'game',players:1})).dates[0].slots.find(s=>s.start==='16:00').remaining,10);
+});
+
+test('three shared players leave seven seats but exclude a private booking',async t=>{
+ const f=setup(t),input={...f.input(),players:3};
+ await f.service.enqueue(input);await f.service.flush();
+ const shared=(await f.service.availability({...input,players:7})).dates[0].slots.find(s=>s.start===input.time);
+ assert.equal(shared.remaining,7);assert.equal(shared.canBook,true);
+ const privateSlot=(await f.service.availability({...input,format:'team'})).dates[0].slots.find(s=>s.start===input.time);
+ assert.equal(privateSlot.canBook,false);
+ await assert.rejects(f.service.enqueue({...input,requestId:randomUUID(),format:'team',phone:'+79991112244'}),{code:'CAPACITY'});
+ assert.equal(f.calls.length,3);
+});
 
 test('a company of two consumes two seats at the same start and leaves eight',async t=>{
  const f=setup(t),input=f.input();

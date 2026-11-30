@@ -66,6 +66,16 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     // Existing packages made of ten rows keep their original occupancy.
     const exclusive=db.prepare(`SELECT e.* FROM widget_exclusive_reservations e JOIN widget_requests r
       ON r.request_id=e.request_id WHERE r.state='confirmed' AND e.date>=? AND e.date<=?`).all(from,till);
+    // Older packages and imports may have been reduced to one CRM row before
+    // resource anchors were introduced. Their saved format still owns the arena.
+    const untracked=db.prepare(`SELECT r.payload FROM widget_requests r WHERE r.state='confirmed'
+      AND NOT EXISTS(SELECT 1 FROM widget_exclusive_reservations e WHERE e.request_id=r.request_id)`).all();
+    for(const row of untracked){
+      const payload=JSON.parse(row.payload);
+      if(definition(payload.format).shared||payload.date<from||payload.date>till)continue;
+      const anchor=bookings.find(booking=>booking.itemId&&booking.date===payload.date&&booking.start===payload.time&&booking.duration===payload.duration);
+      if(anchor)exclusive.push({item_id:anchor.itemId,date:payload.date,start:payload.time,duration:payload.duration,created_at:0});
+    }
     const occupied=[...bookings];
     for(const reservation of exclusive){
       const index=occupied.findIndex(row=>row.itemId===reservation.item_id&&row.date===reservation.date&&

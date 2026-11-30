@@ -74,13 +74,15 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       ON r.request_id=e.request_id WHERE r.state='confirmed' AND e.date>=? AND e.date<=?`).all(from,till));
     // Older packages and imports may have been reduced to one CRM row before
     // resource anchors were introduced. Their saved format still owns the arena.
-    const untracked=db.prepare(`SELECT r.payload FROM widget_requests r WHERE r.state='confirmed'
+    const retire=db.prepare("UPDATE widget_requests SET state='cancelled' WHERE request_id=? AND state='confirmed'");
+    const untracked=db.prepare(`SELECT r.request_id,r.payload,r.created_at FROM widget_requests r WHERE r.state='confirmed'
       AND NOT EXISTS(SELECT 1 FROM widget_exclusive_reservations e WHERE e.request_id=r.request_id)`).all();
     for(const row of untracked){
       const payload=JSON.parse(row.payload);
       if(definition(payload.format).shared||payload.date<from||payload.date>till)continue;
       const anchor=bookings.find(booking=>booking.itemId&&booking.date===payload.date&&booking.start===payload.time&&booking.duration===payload.duration);
       if(anchor)exclusive.push({item_id:anchor.itemId,date:payload.date,start:payload.time,duration:payload.duration,created_at:0,seats:10});
+      else if(now()-row.created_at>=30000)retire.run(row.request_id);
     }
     const occupied=[...bookings];
     for(const reservation of exclusive){
@@ -90,6 +92,9 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       // A just-acknowledged reservation may not yet appear in the provider feed.
       // After the grace period, removal in the CRM releases the interval again.
       else if(now()-reservation.created_at<30000)occupied.push({date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:reservation.seats});
+      // Once absence is observed, never attach this company to a later manual
+      // reservation that happens to reuse the same resource and interval.
+      else if(reservation.request_id)retire.run(reservation.request_id);
     }
     const privateIds=Object.values(metadata.privateRooms||{}).map(room=>room.id);
     return {metadata,bookings:[...occupied.map(row=>privateIds.includes(row.itemId)?{date:row.date,start:row.start,duration:row.duration,quantity:10}:row),...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};

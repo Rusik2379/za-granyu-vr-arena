@@ -99,6 +99,19 @@ test('five players create one CRM row, persist after restart, and add to a secon
  assert.equal(slot.remaining,7);assert.equal(slot.canBook,true);
 });
 
+test('a removed company anchor never revives on a later manual single-seat reservation',async t=>{
+ for(const format of ['team','game']){
+  const f=setup(t),input={...f.input(),format,players:6};
+  await f.service.enqueue(input);await f.service.flush();
+  const old={...f.rows[0]};f.rows.length=0;f.advance(30001);
+  assert.equal((await f.service.availability({...input,format:'game',players:1})).dates[0].slots.find(s=>s.start===input.time).remaining,10);
+  assert.equal(f.service.status(input).state,'cancelled');
+  f.rows.push(old);f.restart();
+  const slot=(await f.service.availability({...input,format:'game',players:1})).dates[0].slots.find(s=>s.start===input.time);
+  assert.equal(slot.remaining,9);assert.equal(slot.canBook,true);
+ }
+});
+
 test('a failed shared confirmation retains the whole company capacity and is never posted again',async t=>{
  const f=setup(t,{notifications:{enqueue(){throw new Error('Storage interrupted');}}}),input={...f.input(),players:5};
  await f.service.enqueue(input);await f.service.flush();assert.equal(f.service.status(input).state,'uncertain');

@@ -4,8 +4,9 @@ import {createWidgetClient} from './booking-widget-client.mjs';
 import {createLegacyReader} from './booking-widget-legacy.mjs';
 
 const ids=Array.from({length:10},(_,i)=>String(922+i));
-const items=Object.fromEntries(ids.map(id=>[id,{id,active:'1',book_count:'1',timezone:'7',price:'0',sanitary_time:'0',stop_book_before:'0'}]));
-const script='var BOOKING_WIDGET_TIMETABLE = '+JSON.stringify({409:Object.fromEntries(ids.map(id=>[id,{dates:{},days:{1:[['10:00:00','21:00:00']]}}]))})+',\n$code = '+JSON.stringify(ids.map(id=>'<select id="booking-widget-date-'+id+'"><option value="2026-11-30">30 ноября</option></select>').join(''))+';';
+const allIds=[...ids,'932','933','934'];
+const items=Object.fromEntries(allIds.map(id=>[id,{id,active:'1',book_count:'1',timezone:'7',price:'0',sanitary_time:'0',stop_book_before:'0'}]));
+const script='var BOOKING_WIDGET_TIMETABLE = '+JSON.stringify({409:Object.fromEntries(allIds.map(id=>[id,{dates:{},days:{1:[['10:00:00',id==='933'?'20:00:00':id==='934'?'19:00:00':'21:00:00']]}}]))})+',\n$code = '+JSON.stringify(allIds.map(id=>'<select id="booking-widget-date-'+id+'"><option value="2026-11-30">30 ноября</option></select>').join(''))+';';
 
 test('provider metadata uses the published date list and keeps native last-start intervals',async()=>{
  const client=createWidgetClient({login:'test',transport:async url=>String(url).includes('GetItems')?Response.json({status:0,data:{409:items}}):new Response(script)});
@@ -37,4 +38,31 @@ test('legacy occupancy omits customer contacts and uses BookNow timestamps witho
  const reader=createLegacyReader({seats:{old:2},client:{async list(query){path=query;return [{uuid:'old',start_time:'2026-11-29T08:15:00Z',end_time:'2026-11-29T09:15:00Z',name:'Private',phone:'Private'},{uuid:'canceled',is_canceled:true}];}}});
  const rows=await reader('2026-11-29','2026-11-30');assert.deepEqual(rows,[{sourceId:'old',date:'2026-11-29',start:'15:15',duration:60,quantity:2}]);
  assert.doesNotMatch(decodeURIComponent(path),/\.000Z/);
+});
+
+test('manual private-room bookings occupy ten places and prevent both shared and private POSTs',async()=>{
+ let posts=0;
+ const client=createWidgetClient({login:'test',transport:async(url,options={})=>{
+  if(String(url).includes('GetItems'))return Response.json({status:0,data:{409:items}});
+  if(String(url).includes('GetBooks'))return Response.json({status:0,data:{409:{934:{'2026-11-30':[[1140,180]]}}}});
+  if(options.method==='POST'){posts++;return Response.json({status:0});}return new Response(script);
+ }});
+ assert.deepEqual(await client.books('2026-11-30','2026-11-30'),[{itemId:'934',date:'2026-11-30',start:'19:00',duration:180,quantity:10}]);
+ for(const input of [{format:'game',duration:60},{format:'basic',duration:120,arenaExclusive:true}])
+  await assert.rejects(client.reserve({...input,date:'2026-11-30',time:'20:00'}),error=>error.definite===true);
+ assert.equal(posts,0);
+});
+
+test('closed tariffs reserve their own room, while shared games use the original seat pool',async()=>{
+ const posted=[];
+ const client=createWidgetClient({login:'test',transport:async(url,options={})=>{
+  if(String(url).includes('GetItems'))return Response.json({status:0,data:{409:items}});
+  if(String(url).includes('GetBooks'))return Response.json({status:0,data:[]});
+  if(options.method==='POST'){posted.push(options.body);return Response.json({status:0});}return new Response(script);
+ }});
+ for(const [format,id,duration] of [['team','932',60],['basic','933',120],['maximum','934',180],['game','922',60]]){
+  const result=await client.reserve({format,arenaExclusive:format!=='game',date:'2026-11-30',time:'15:00',duration,name:'Тест',phone:'+79991112233',comment:'Тест'});
+  assert.equal(result.itemId,id);assert.equal(posted.at(-1).get('id_item[409]'),id);assert.equal(posted.at(-1).get('date['+id+']'),'2026-11-30');
+ }
+ const metadata=await client.metadata();assert.equal(metadata.privateRooms.basic.timetable.days[1][0][1],'20:00:00');
 });

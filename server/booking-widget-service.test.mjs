@@ -49,6 +49,39 @@ test('three shared players leave seven seats but exclude a private booking',asyn
  assert.equal(f.calls.length,1);
 });
 
+test('a manual reservation in a dedicated private room blocks every website format until removed',async t=>{
+ const f=setup(t),read=f.client.metadata;
+ f.client.metadata=async()=>{const base=await read();return {...base,privateRooms:Object.fromEntries([['team','932'],['basic','933'],['maximum','934']].map(([key,id])=>[key,{id,dates:base.dates,timetable:base.timetable,leadMinutes:0}]))};};
+ f.rows.push({itemId:'934',date:'2026-11-30',start:'15:00',duration:180,quantity:10});
+ for(const [format,players] of [['game',1],['game',2],['game',3],['team',1],['basic',1],['maximum',1]]){
+  const input={...f.input(),time:'16:00',format,players};
+  const slot=(await f.service.availability(input)).dates[0].slots.find(s=>s.start==='16:00');
+  assert.equal(slot.remaining,0);assert.equal(slot.canBook,false);
+  await assert.rejects(f.service.enqueue(input),{code:'CAPACITY'});
+ }
+ assert.equal(f.calls.length,0);f.rows.length=0;
+ assert.equal((await f.service.availability(f.input())).dates[0].slots.find(s=>s.start==='16:00').remaining,10);
+});
+
+test('one common timetable limits every package to the arena closing time',async t=>{
+ const f=setup(t),read=f.client.metadata;
+ f.client.metadata=async()=>{const base=await read();return {...base,privateRooms:Object.fromEntries([['team','932'],['basic','933'],['maximum','934']].map(([key,id])=>[key,{id,dates:base.dates,timetable:base.timetable,leadMinutes:0}]))};};
+ for(const [format,last] of [['game','21:00'],['team','21:00'],['basic','20:00'],['maximum','19:00']]){
+  const day=(await f.service.availability({...f.input(),format})).dates[0];
+  assert.equal(day.slots.at(-1).start,last);
+  await assert.rejects(f.service.enqueue({...f.input(),format,time:'21:15'}));
+ }
+ assert.equal(f.calls.length,0);
+});
+
+test('private services use their own published days and last start time',async t=>{
+ const f=setup(t),read=f.client.metadata;
+ f.client.metadata=async()=>{const base=await read();return {...base,privateRooms:{basic:{id:'933',dates:['2026-11-30'],leadMinutes:0,timetable:{days:{1:[['10:00','18:00']]}}}}};};
+ const day=(await f.service.availability({...f.input(),format:'basic'})).dates[0];
+ assert.equal(day.slots.at(-1).start,'18:00');
+ const unpublished=(await f.service.availability({...f.input(),format:'basic',date:'2026-12-01'})).dates[0];assert.equal(unpublished.slots.length,0);
+});
+
 test('five players create one CRM row, persist after restart, and add to a second group without overbooking',async t=>{
  const f=setup(t),first={...f.input(),players:5};
  await f.service.enqueue(first);await f.service.flush();

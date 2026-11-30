@@ -2,9 +2,11 @@ const origin='https://booking-widget.ru';
 export class WidgetError extends Error {
   constructor(message, definite=false){super(message);this.definite=definite;}
 }
-export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e2700d59981e85b478abfdabdb86',officeId='409',itemIds=Array.from({length:10},(_,i)=>String(922+i)),transport=fetch}) {
+export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e2700d59981e85b478abfdabdb86',officeId='409',itemIds=Array.from({length:10},(_,i)=>String(922+i)),privateItemIds={team:'932',basic:'933',maximum:'934'},transport=fetch}) {
   if(!login)throw new Error('Set BOOKWIDGET_LOGIN');
   if(itemIds.length!==10||new Set(itemIds).size!==10)throw new Error('Configure ten distinct arena seats');
+  const privateIds=Object.values(privateItemIds);
+  if(new Set([...itemIds,...privateIds]).size!==itemIds.length+privateIds.length)throw new Error('Private rooms must be distinct from arena seats');
   const request=async(url,options={})=>{
     const response=await transport(url,{redirect:'error',signal:AbortSignal.timeout(8000),...options});
     if(!response.ok)throw new WidgetError('Booking Widget временно недоступен');
@@ -32,13 +34,20 @@ export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e27
       const timetable=tables?.[itemIds[0]];
       const html=JSON.parse(form[1]);
       if(!timetable||itemIds.some(id=>JSON.stringify(tables[id])!==JSON.stringify(timetable)))throw new WidgetError('Расписание десяти игровых мест должно совпадать');
-      const published=itemIds.map(id=>{
+      function publishedDates(id){
         const select=html.match(new RegExp('<select[^>]+id="booking-widget-date-'+id+'"[^>]*>([\\s\\S]*?)<\\/select>'));
         if(!select)throw new WidgetError('Нет опубликованного расписания игрового места');
         return [...select[1].matchAll(/<option\b[^>]*value="(\d{4}-\d{2}-\d{2})"/g)].map(match=>match[1]);
-      });
+      }
+      const published=itemIds.map(publishedDates);
       const dates=published[0].filter(date=>published.every(list=>list.includes(date)));
-      return {itemIds:[...itemIds],officeId:String(officeId),capacity:10,timezone:'Asia/Barnaul',leadMinutes:Math.max(...resources.map(item=>Math.max(0,Number(item.stop_book_before)||0)*60)),dates,timetable};
+      const privateRooms={};
+      for(const [format,id] of Object.entries(privateItemIds)){
+        const resource=Object.values(items[officeId]||{}).find(row=>String(row.id)===id);
+        if(!resource||String(resource.active)!=='1'||Number(resource.book_count)!==1||Number(resource.timezone)!==7||Number(resource.price)!==0||Number(resource.sanitary_time)!==0||!tables[id])throw new WidgetError('Проверьте кабинет закрытого тарифа в Booking Widget');
+        privateRooms[format]={id,dates:publishedDates(id),timetable:tables[id],leadMinutes:Math.max(0,Number(resource.stop_book_before)||0)*60};
+      }
+      return {itemIds:[...itemIds],privateRooms,officeId:String(officeId),capacity:10,timezone:'Asia/Barnaul',leadMinutes:Math.max(...resources.map(item=>Math.max(0,Number(item.stop_book_before)||0)*60)),dates,timetable};
     })().catch(error=>{metadataPromise=null;throw error;});
     return metadataPromise;
   }
@@ -53,25 +62,26 @@ export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e27
     }
     if(typeof office!=='object')throw new WidgetError('Некорректные данные занятости');
     const result=[];
-    for(const itemId of itemIds){
+    for(const itemId of [...itemIds,...privateIds]){
     const item=office[itemId];if(item==null)continue;
     if(typeof item!=='object')throw new WidgetError('Некорректные данные занятости');
     for(const [date,rows] of Object.entries(item)){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Array.isArray(rows))throw new WidgetError('Некорректные данные занятости');
       for(const row of rows){
         if(!Array.isArray(row)||!Number.isInteger(Number(row[0]))||!Number.isInteger(Number(row[1]))||Number(row[0])<0||Number(row[0])>=1440||Number(row[1])<1)throw new WidgetError('Некорректные данные занятости');
-        const start=Number(row[0]);result.push({itemId,date,start:String(Math.floor(start/60)).padStart(2,'0')+':'+String(start%60).padStart(2,'0'),duration:Number(row[1]),quantity:1});
+        const start=Number(row[0]);result.push({itemId,date,start:String(Math.floor(start/60)).padStart(2,'0')+':'+String(start%60).padStart(2,'0'),duration:Number(row[1]),quantity:privateIds.includes(itemId)?10:1});
       }
     }
     }
     return result;
   }
   async function reserve(input){
-    await metadata();
+    const config=await metadata();
     const booked=await books(input.date,input.date),begin=Number(input.time.slice(0,2))*60+Number(input.time.slice(3)),end=begin+input.duration;
     const overlaps=row=>row.date===input.date&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))<end&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))+row.duration>begin;
     if(input.arenaExclusive&&booked.some(overlaps))throw new WidgetError('Для закрытого пакета вся арена должна быть свободна',true);
-    const itemId=itemIds.find(id=>!booked.some(row=>row.itemId===id&&overlaps(row)));
+    if(!input.arenaExclusive&&booked.some(row=>privateIds.includes(row.itemId)&&overlaps(row)))throw new WidgetError('На это время арена уже забронирована целиком',true);
+    const itemId=input.arenaExclusive?config.privateRooms[input.format]?.id:itemIds.find(id=>!booked.some(row=>row.itemId===id&&overlaps(row)));
     if(!itemId)throw new WidgetError('Все игровые места на это время заняты',true);
     const fields={id_site:siteId,id_office:String(officeId),['id_item['+officeId+']']:String(itemId),['date['+itemId+']']:input.date,
       hour:String(Number(input.time.slice(0,2))),minute:String(Number(input.time.slice(3))),period_hours:String(Math.floor(input.duration/60)),period_minutes:String(input.duration%60),

@@ -91,17 +91,19 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       // After the grace period, removal in the CRM releases the interval again.
       else if(now()-reservation.created_at<30000)occupied.push({date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:reservation.seats});
     }
-    return {metadata,bookings:[...occupied,...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
+    const privateIds=Object.values(metadata.privateRooms||{}).map(room=>room.id);
+    return {metadata,bookings:[...occupied.map(row=>privateIds.includes(row.itemId)?{date:row.date,start:row.start,duration:row.duration,quantity:10}:row),...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
   }
   function daySlots(date,format,players,data,exclude){
     const {metadata,bookings}=data;
-    if(!metadata.dates.includes(date))return [];
+    const schedule=metadata.privateRooms?.[format.key]||metadata;
+    if(!metadata.dates.includes(date)||!schedule.dates.includes(date))return [];
     const day=new Date(date+'T12:00:00Z'),weekday=day.getUTCDay()||7,parity=day.getUTCDate()%2?-1:-2;
-    const raw=Object.hasOwn(metadata.timetable.dates||{},date)?metadata.timetable.dates[date]:metadata.timetable.days?.[weekday]||metadata.timetable.days?.[parity]||[];
+    const raw=Object.hasOwn(schedule.timetable.dates||{},date)?schedule.timetable.dates[date]:schedule.timetable.days?.[weekday]||schedule.timetable.days?.[parity]||[];
     // Provider intervals describe permitted start times, not venue closing times.
     const intervals=raw.map(([from,last])=>[from.slice(0,5),model.clock(Math.min(22*60,model.minutes(last.slice(0,5))+format.duration))]);
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now())).map(part=>[part.type,part.value]));
-    const notBefore=date===dateAt(now())?Number(parts.hour)*60+Number(parts.minute)+metadata.leadMinutes+1:0;
+    const notBefore=date===dateAt(now())?Number(parts.hour)*60+Number(parts.minute)+Math.max(metadata.leadMinutes,schedule.leadMinutes)+1:0;
     const occupied=[...bookings,...holds(exclude)].filter(row=>row.date===date);
     const required=format.shared?players:10,weekend=[0,5,6].includes(day.getUTCDay());
     return model.starts({intervals,duration:format.duration,step:15,notBefore}).map(start=>{
@@ -179,7 +181,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
           attempted=true;const confirmation=await client.reserve({...payload,comment,arenaExclusive:!shared});
           if(compact){
             const metadata=await client.metadata();
-            if(!confirmation?.itemId||!metadata.itemIds?.includes(confirmation.itemId))throw new Error('Missing private reservation resource');
+            if(!confirmation?.itemId||![...metadata.itemIds,...Object.values(metadata.privateRooms||{}).map(room=>room.id)].includes(confirmation.itemId))throw new Error('Missing reservation resource');
             db.exec('BEGIN IMMEDIATE');
             try{
               if(shared)db.prepare('INSERT INTO widget_group_reservations VALUES(?,?,?,?,?,?,?)')

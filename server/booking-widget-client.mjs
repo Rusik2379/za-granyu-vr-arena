@@ -69,7 +69,9 @@ export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e27
   async function reserve(input){
     await metadata();
     const booked=await books(input.date,input.date),begin=Number(input.time.slice(0,2))*60+Number(input.time.slice(3)),end=begin+input.duration;
-    const itemId=itemIds.find(id=>!booked.some(row=>row.itemId===id&&row.date===input.date&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))<end&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))+row.duration>begin));
+    const overlaps=row=>row.date===input.date&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))<end&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))+row.duration>begin;
+    if(input.arenaExclusive&&booked.some(overlaps))throw new WidgetError('Для закрытого пакета вся арена должна быть свободна',true);
+    const itemId=itemIds.find(id=>!booked.some(row=>row.itemId===id&&overlaps(row)));
     if(!itemId)throw new WidgetError('Все игровые места на это время заняты',true);
     const fields={id_site:siteId,id_office:String(officeId),['id_item['+officeId+']']:String(itemId),['date['+itemId+']']:input.date,
       hour:String(Number(input.time.slice(0,2))),minute:String(Number(input.time.slice(3))),period_hours:String(Math.floor(input.duration/60)),period_minutes:String(input.duration%60),
@@ -79,7 +81,7 @@ export function createWidgetClient({login,siteNumber=499,siteId='4595dfd3c102e27
     let data;try{data=await response.json();}catch{throw new WidgetError('Подтверждение места пока не получено');}
     if(!Number.isInteger(data.status)&&!(typeof data.status==='string'&&/^\d+$/.test(data.status)))throw new WidgetError('Неизвестный ответ Booking Widget');
     if(Number(data.status)!==0)throw new WidgetError('Booking Widget не подтвердил выбранное место. Обновите расписание',true);
-    return {confirmed:true};
+    return {confirmed:true,itemId};
   }
   return {metadata,books,reserve};
 }

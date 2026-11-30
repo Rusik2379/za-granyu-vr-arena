@@ -25,10 +25,11 @@ test('native booking posts exactly one place at the chosen quarter and never ret
  const calls=[];let reply={status:'0'};
  const client=createWidgetClient({login:'server-only',transport:async(url,options)=>{if(String(url).includes('GetItems'))return Response.json({status:0,data:{409:items}});if(String(url).includes('GetBooks'))return Response.json({status:0,data:{409:{922:{'2026-11-30':[[915,60]]}}}});if(options.method!=='POST')return new Response(script);calls.push({url:String(url),options});return Response.json(reply);}});
  const input={date:'2026-11-30',time:'15:15',duration:180,name:'Тест',phone:'+79991112233',comment:'Место 1 из 10'};
- assert.equal((await client.reserve(input)).confirmed,true);
+ assert.deepEqual(await client.reserve(input),{confirmed:true,itemId:'923'});
  const body=calls[0].options.body;assert.equal(body.get('minute'),'15');assert.equal(body.get('period_hours'),'3');assert.equal(body.get('id_item[409]'),'923');assert.equal(body.get('date[923]'),input.date);assert.equal(body.get('quantity'),null);assert.equal(body.get('login'),null);
  reply={};await assert.rejects(client.reserve(input),error=>error.definite===false);assert.equal(calls.length,2);
  reply={status:1};await assert.rejects(client.reserve(input),error=>error.definite===true);assert.equal(calls.length,3);
+ await assert.rejects(client.reserve({...input,arenaExclusive:true}),error=>error.definite===true);assert.equal(calls.length,3);
 });
 
 test('legacy occupancy omits customer contacts and uses BookNow timestamps without milliseconds',async()=>{

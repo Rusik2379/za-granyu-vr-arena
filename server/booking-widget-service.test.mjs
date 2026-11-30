@@ -4,19 +4,24 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createWidgetService} from './booking-widget-service.mjs';
+import {createWidgetService,widgetBookingComment} from './booking-widget-service.mjs';
 import {WidgetError} from './booking-widget-client.mjs';
 import {createSiteServer} from './site-server.mjs';
 
 function setup(t,extra={}){
   const directory=mkdtempSync(join(tmpdir(),'zg-widget-')),calls=[],rows=[];
   const dates=['2026-11-29','2026-11-30','2026-12-01'];
-  const client={async metadata(){return {capacity:10,timezone:'Asia/Barnaul',leadMinutes:0,dates,timetable:{dates:{},days:Object.fromEntries([1,2,3,4,5,6,7].map(day=>[day,[['10:00:00','21:00:00']]]))}};},async books(){return [...rows];},async reserve(payload){calls.push(payload);rows.push({date:payload.date,start:payload.time,duration:payload.duration,quantity:1});return {confirmed:true};}};
-  const options={client,databasePath:join(directory,'booking.sqlite'),secret:'test-widget-secret-'.repeat(3),now:()=>Date.parse('2026-11-29T03:00:00Z'),autoWork:false,...extra};
+  const itemIds=Array.from({length:10},(_,i)=>String(922+i));
+  let instant=Date.parse('2026-11-29T03:00:00Z');
+  const client={async metadata(){return {capacity:10,itemIds,timezone:'Asia/Barnaul',leadMinutes:0,dates,timetable:{dates:{},days:Object.fromEntries([1,2,3,4,5,6,7].map(day=>[day,[['10:00:00','21:00:00']]]))}};},async books(){return [...rows];},async reserve(payload){
+    const begin=Number(payload.time.slice(0,2))*60+Number(payload.time.slice(3));
+    const itemId=itemIds.find(id=>!rows.some(row=>row.itemId===id&&row.date===payload.date&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))<begin+payload.duration&&Number(row.start.slice(0,2))*60+Number(row.start.slice(3))+row.duration>begin));
+    assert(itemId);calls.push(payload);rows.push({itemId,date:payload.date,start:payload.time,duration:payload.duration,quantity:1});return {confirmed:true,itemId};}};
+  const options={client,databasePath:join(directory,'booking.sqlite'),secret:'test-widget-secret-'.repeat(3),now:()=>instant,autoWork:false,...extra};
   let service=createWidgetService(options);
   t.after(()=>{service.close();rmSync(directory,{recursive:true,force:true});});
   const input=()=>({requestId:randomUUID(),clientToken:'b'.repeat(64),format:'game',date:'2026-11-30',time:'15:15',players:2,name:'ТЕСТ записи',phone:'+79991112233',terms:true,consent:true});
-  return {client,calls,rows,input,get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
+  return {client,calls,rows,input,advance(ms){instant+=ms;},get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
 }
 
 test('a company of two consumes two seats at the same start and leaves eight',async t=>{
@@ -34,11 +39,58 @@ test('a company of two consumes two seats at the same start and leaves eight',as
 test('a three-hour private package occupies all ten seats in one continuous interval',async t=>{
  const f=setup(t),input={...f.input(),format:'maximum',players:3};
  await f.service.enqueue(input);await f.service.flush();
- assert.equal(f.calls.length,10);assert.ok(f.calls.every(row=>row.time==='15:15'&&row.duration===180));
+ assert.equal(f.calls.length,1);assert.ok(f.calls.every(row=>row.time==='15:15'&&row.duration===180));
  const result=f.service.status(input).booking;assert.equal(result.quantity,10);assert.equal(result.guests,null);assert.equal(result.arenaExclusive,true);assert.equal(result.durationMinutes,180);
  const day=(await f.service.availability({...input,format:'game',players:1})).dates[0];
  for(const start of ['15:00','15:15','16:00','17:30','18:00'])assert.equal(day.slots.find(row=>row.start===start).remaining,0);
  assert.equal(day.slots.find(row=>row.start==='18:15').remaining,10);
+ f.restart();
+ assert.equal((await f.service.availability({...input,format:'game',players:1})).dates[0].slots.find(row=>row.start==='16:00').remaining,0);
+ await assert.rejects(f.service.enqueue({...f.input(),phone:'+79991112244',time:'16:00'}),{code:'CAPACITY'});
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,1);
+});
+
+test('private occupancy survives a delayed provider feed, then follows removal in the CRM',async t=>{
+ const f=setup(t),input={...f.input(),format:'team'};
+ await f.service.enqueue(input);await f.service.flush();
+ f.rows.length=0;
+ let slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
+ assert.equal(slot.remaining,0);
+ f.advance(30001);
+ slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
+ assert.equal(slot.remaining,10);
+});
+
+test('a private booking with an acknowledged reservation and failed confirmation still holds all ten places',async t=>{
+ const f=setup(t,{notifications:{enqueue(){throw new Error('Temporary notification storage failure');}}}),input={...f.input(),format:'basic'};
+ await f.service.enqueue(input);await f.service.flush();
+ assert.equal(f.service.status(input).state,'uncertain');assert.equal(f.calls.length,1);
+ f.advance(30001);f.restart();
+ const slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
+ assert.equal(slot.remaining,0);
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,1);
+});
+
+test('CRM comments contain only the service, interval, amount and discount',()=>{
+ const input={service:'Праздник базовый',date:'2026-11-30',time:'10:00',duration:120,message:'Тест',requestId:randomUUID(),discountPercent:5,quote:{baseLabel:'12 000 ₽',totalLabel:'11 400 ₽'}};
+ assert.equal(widgetBookingComment(input),'Праздник базовый\n30.11.2026 10:00–12:00\nСумма: 12 000 ₽; к оплате: 11 400 ₽\nСкидка: 5%');
+ assert.equal(widgetBookingComment({...input,discountPercent:0,quote:{totalLabel:'12 000 ₽'}}),'Праздник базовый\n30.11.2026 10:00–12:00\nСумма: 12 000 ₽\nСкидка: 0%');
+});
+
+test('one private reservation sends one notification and retries create neither a reservation nor a notification',async t=>{
+ const delivered=[],f=setup(t,{notifications:{enqueue(id,payload){delivered.push({id,payload});},wake(){}}}),input={...f.input(),format:'team'};
+ await f.service.enqueue(input);await f.service.flush();
+ assert.equal(f.calls.length,1);assert.equal(delivered.length,1);assert.equal(delivered[0].payload.service,'Командная игра');
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,1);assert.equal(delivered.length,1);
+});
+
+test('existing packages stored as ten provider rows still block the whole arena',async t=>{
+ const f=setup(t),input=f.input();
+ f.rows.push(...Array.from({length:10},(_,i)=>({itemId:String(922+i),date:input.date,start:input.time,duration:120,quantity:1})));
+ const day=(await f.service.availability({...input,players:1})).dates[0];
+ for(const start of ['15:00','15:15','16:00','17:00'])assert.equal(day.slots.find(s=>s.start===start).remaining,0);
+ assert.equal(day.slots.find(s=>s.start==='17:15').remaining,10);
+ assert.equal(f.calls.length,0);
 });
 
 for(const [format,duration,total] of [['team',60,800000],['basic',120,1200000],['maximum',180,1700000]])test(format+' is one private package without a guest count and still blocks the complete arena',async t=>{
@@ -46,13 +98,13 @@ for(const [format,duration,total] of [['team',60,800000],['basic',120,1200000],[
  await f.service.enqueue(input);await f.service.flush();
  const result=f.service.status(input).booking;
  assert.equal(result.arenaExclusive,true);assert.equal(result.guests,null);assert.equal(result.slotsCount,1);
- assert.equal(result.quote.baseMinor,total);assert.equal(result.durationMinutes,duration);assert.equal(f.calls.length,10);
- assert.ok(f.calls.every(row=>row.players===null&&row.comment.includes('Один закрытый пакет на всю арену')&&!row.comment.includes('Участников:')));
+ assert.equal(result.quote.baseMinor,total);assert.equal(result.durationMinutes,duration);assert.equal(f.calls.length,1);
+ assert.ok(f.calls.every(row=>row.players===null&&row.comment.startsWith(result.service+'\n')&&!row.comment.includes('Участников:')));
  const slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
  assert.equal(slot.remaining,0);
  // An old client sending its previous player counter must not change the package or create another job.
  const duplicate=await f.service.enqueue({...input,players:8});
- assert.equal(duplicate.state,'confirmed');await f.service.flush();assert.equal(f.calls.length,10);
+ assert.equal(duplicate.state,'confirmed');await f.service.flush();assert.equal(f.calls.length,1);
 });
 
 test('shared play still requires a valid explicit participant count',async t=>{
@@ -66,17 +118,18 @@ test('a stale private-package counter does not affect price or the number of blo
  const f=setup(t),input={...f.input(),format:'team',players:99};
  await f.service.enqueue(input);await f.service.flush();
  const result=f.service.status(input).booking;
- assert.equal(result.guests,null);assert.equal(result.quote.baseMinor,800000);assert.equal(f.calls.length,10);
+ assert.equal(result.guests,null);assert.equal(result.quote.baseMinor,800000);assert.equal(f.calls.length,1);
 });
 
 test('a fresh request recreates a private test removed from the CRM instead of returning an old confirmation',async t=>{
  const f=setup(t),input={...f.input(),format:'basic'};delete input.players;
- await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,10);
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,1);
  f.rows.length=0; // Operator removed the whole previous package in the CRM.
+ f.advance(30001);
  const next={...input,requestId:randomUUID()};
  const accepted=await f.service.enqueue(next);
  assert.equal(accepted.requestId,next.requestId);assert.equal(accepted.state,'queued');
- await f.service.flush();assert.equal(f.calls.length,20);assert.equal(f.service.status(next).state,'confirmed');
+ await f.service.flush();assert.equal(f.calls.length,2);assert.equal(f.service.status(next).state,'confirmed');
  assert.equal(f.service.status(input).state,'cancelled');
  f.restart();assert.equal(f.service.status(next).state,'confirmed');
 });

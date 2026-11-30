@@ -17,6 +17,13 @@ const uuid=value=>/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}
 const dateAt=instant=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Barnaul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(instant));
 const offset=(date,days)=>new Date(Date.parse(date+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);
 
+export function widgetBookingComment(payload){
+  const date=payload.date.split('-').reverse().join('.');
+  const period=`${date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}`;
+  const amount=payload.discountPercent?`${payload.quote.baseLabel}; к оплате: ${payload.quote.totalLabel}`:payload.quote.totalLabel;
+  return [payload.service,period,`Сумма: ${amount}`,`Скидка: ${payload.discountPercent||0}%`].join('\n');
+}
+
 export function createWidgetService({client,databasePath,secret,promo,notifications,legacy,now=Date.now,autoWork=true,recoverSending=true}){
   if(!secret||secret.length<32)throw new Error('Set the server-only booking secret');
   const db=new DatabaseSync(databasePath),hash=value=>createHmac('sha256',secret).update(value).digest('hex');
@@ -26,7 +33,9 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     CREATE UNIQUE INDEX IF NOT EXISTS widget_current_request ON widget_requests(fingerprint) WHERE state NOT IN ('rejected','cancelled');
     DROP INDEX IF EXISTS widget_active_request;
     CREATE UNIQUE INDEX IF NOT EXISTS widget_active_promo ON widget_requests(promo_id) WHERE state!='rejected';
-    CREATE TABLE IF NOT EXISTS widget_legacy(source_id TEXT PRIMARY KEY,request_id TEXT NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS widget_legacy(source_id TEXT PRIMARY KEY,request_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS widget_exclusive_reservations(request_id TEXT PRIMARY KEY,item_id TEXT NOT NULL,
+      date TEXT NOT NULL,start TEXT NOT NULL,duration INTEGER NOT NULL,created_at INTEGER NOT NULL);`);
   if(recoverSending)db.exec("UPDATE widget_requests SET state='uncertain' WHERE state='sending'");
   let working=null,closing=false;
   function validateDate(date){
@@ -44,14 +53,29 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
   }
   function holds(exclude){
     return db.prepare("SELECT * FROM widget_requests WHERE state IN ('queued','sending','partial','uncertain')").all().filter(row=>row.request_id!==exclude).map(row=>{
-      const payload=JSON.parse(row.payload);return {date:payload.date,start:payload.time,duration:payload.duration,quantity:Math.max(1,payload.seats-row.progress)};
+      const payload=JSON.parse(row.payload);return {date:payload.date,start:payload.time,duration:payload.duration,
+        quantity:definition(payload.format).shared?Math.max(1,payload.seats-row.progress):10};
     });
   }
   async function source(from,till,force=false,excludeSourceId){
     const [metadata,bookings,old]=await Promise.all([client.metadata(force),client.books(offset(from,-1),till),legacy?legacy(from,till):[]]);
     if(metadata.capacity!==10||metadata.timezone!=='Asia/Barnaul')throw new Error('Arena configuration mismatch');
     const migrated=new Set(db.prepare('SELECT source_id FROM widget_legacy').all().map(row=>row.source_id));
-    return {metadata,bookings:[...bookings,...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
+    // One native reservation anchors a private package. Expand it only in our
+    // availability model; never create nine more reservations for the company.
+    // Existing packages made of ten rows keep their original occupancy.
+    const exclusive=db.prepare(`SELECT e.* FROM widget_exclusive_reservations e JOIN widget_requests r
+      ON r.request_id=e.request_id WHERE r.state='confirmed' AND e.date>=? AND e.date<=?`).all(from,till);
+    const occupied=[...bookings];
+    for(const reservation of exclusive){
+      const index=occupied.findIndex(row=>row.itemId===reservation.item_id&&row.date===reservation.date&&
+        row.start===reservation.start&&row.duration===reservation.duration);
+      if(index!==-1)occupied[index]={date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:10};
+      // A just-acknowledged reservation may not yet appear in the provider feed.
+      // After the grace period, removal in the CRM releases the interval again.
+      else if(now()-reservation.created_at<30000)occupied.push({date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:10});
+    }
+    return {metadata,bookings:[...occupied,...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
   }
   function daySlots(date,format,players,data,exclude){
     const {metadata,bookings}=data;
@@ -133,12 +157,21 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       try{
         const slot=(await availability({...payload,format:payload.format,players:payload.players},row.request_id,payload.importSourceId)).dates[0]?.slots.find(slot=>slot.start===payload.time);
         if(!slot?.canBook){db.prepare("UPDATE widget_requests SET state='rejected' WHERE request_id=?").run(row.request_id);continue;}
-        for(let seat=0;seat<payload.seats;seat++){
-          const comment=[payload.importSourceId?'Служебный перенос из BookNow '+payload.importSourceId+', без передачи контактов клиента.':'Заявка с сайта. Условия посещения и обработка данных подтверждены.',
-            `Общая заявка ${row.request_id}. Место ${seat+1} из ${payload.seats}.`,`${payload.service}. ${definition(payload.format).shared?'Участников: '+payload.players:'Один закрытый пакет на всю арену, до 10 игроков'}. ${payload.date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}.`,
-            payload.importSourceId?'Сохраняются условия и стоимость исходной брони в BookNow. Это перенос занятости, не новый заказ.':`Стоимость всей заявки: ${payload.quote.baseLabel}. К оплате: ${payload.quote.totalLabel}.`,payload.discountPercent?`Бонус ${payload.promoId}: ${payload.discountPercent}%. Администратор проверяет номер и применяет скидку вручную.`:'',payload.message].filter(Boolean).join('\n');
-          attempted=true;await client.reserve({...payload,comment});
-          db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(seat+1,row.request_id);
+        const shared=definition(payload.format).shared,reservations=shared?payload.seats:1;
+        const comment=payload.importSourceId?`Перенос из BookNow ${payload.importSourceId}.\n${widgetBookingComment(payload)}`:widgetBookingComment(payload);
+        for(let seat=0;seat<reservations;seat++){
+          attempted=true;const confirmation=await client.reserve({...payload,comment,arenaExclusive:!shared});
+          if(!shared){
+            const metadata=await client.metadata();
+            if(!confirmation?.itemId||!metadata.itemIds?.includes(confirmation.itemId))throw new Error('Missing private reservation resource');
+            db.exec('BEGIN IMMEDIATE');
+            try{
+              db.prepare('INSERT INTO widget_exclusive_reservations VALUES(?,?,?,?,?,?)')
+                .run(row.request_id,confirmation.itemId,payload.date,payload.time,payload.duration,now());
+              db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(payload.seats,row.request_id);
+              db.exec('COMMIT');
+            }catch(error){db.exec('ROLLBACK');throw error;}
+          }else db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(seat+1,row.request_id);
         }
         const result={id:row.request_id,requestId:row.request_id,provider:'Booking Widget',service:payload.service,start:payload.start,end:payload.end,timezone:'Asia/Barnaul',durationMinutes:payload.duration,
           slotsCount:1,quantity:payload.seats,guests:definition(payload.format).shared?payload.players:null,arenaExclusive:!definition(payload.format).shared,discountPercent:payload.discountPercent,promoId:payload.promoId,quote:payload.quote,priceLabel:payload.quote.totalLabel};

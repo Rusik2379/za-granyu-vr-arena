@@ -86,7 +86,7 @@
   const token=()=>{let value=localStorage.getItem('zg-wheel-client-v1');if(!/^[a-f0-9]{64}$/.test(value||'')){value=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');localStorage.setItem('zg-wheel-client-v1',value);}return value;};
   async function api(path,body){
     const response=await fetch(config.apiBase+'/'+path,{method:body?'POST':'GET',credentials:'same-origin',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(28000)});
-    const value=await response.json();if(!response.ok){const error=new Error(value.message||'Не удалось обновить запись');error.code=value.error;throw error;}return value;
+    const value=await response.json();if(!response.ok){const error=new Error(value.message||'Не удалось обновить запись');error.code=value.error;error.httpStatus=response.status;throw error;}return value;
   }
   const nativeItem=()=>original.items.find(input=>input.id==='booking-widget-office-item-'+selected().officeId);
   const nativeDate=()=>original.dates.find(input=>input.id==='booking-widget-date-'+selected().id);
@@ -318,9 +318,22 @@
     let accepted=false;
     try{const result=await api('create',input);accepted=true;await track(result);}
     catch(error){
-      if(!accepted&&error.code&&!['DUPLICATE','PROMO_USED'].includes(error.code)){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();}
+      if(!accepted&&error.code){sessionStorage.removeItem('zg-widget-pending-v1');lock(false);requestId=crypto.randomUUID();summary();}
       issue(error.code?error.message:'Подтверждение пока не получено. Не отправляй заявку повторно — уточни статус по телефону +7 (913) 257-00-33. Номер '+requestId);
     }
+  }
+  async function restorePending(previous){
+    requestId=previous;lock(true);
+    let result;
+    try{result=await api('status',{requestId:previous,clientToken:token()});}
+    catch(error){
+      if(error.httpStatus===404&&error.code==='REQUEST'){
+        sessionStorage.removeItem('zg-widget-pending-v1');requestId=crypto.randomUUID();lock(false);summary();issue('Выбери дату и время для новой записи.');
+      }else issue('Не удалось проверить прежнюю заявку. Не отправляй её повторно — уточни статус по телефону +7 (913) 257-00-33. Номер '+previous);
+      return;
+    }
+    try{await track(result);}
+    catch{issue('Подтверждение пока не получено. Не отправляй заявку повторно — уточни статус по телефону +7 (913) 257-00-33. Номер '+previous);}
   }
   async function bootManaged(){
     try{
@@ -330,7 +343,7 @@
       one('.format-options',providerForm).innerHTML=formats.map((entry,index)=>`<label class="format-option"><input type="radio" name="zg-format" value="${index}" ${index===formatIndex?'checked':''}><span><span class="format-duration">${entry.duration/60} ${entry.duration===60?'час':'часа'}</span><strong>${esc(entry.name)}</strong><small>${esc(entry.description)}</small></span></label>`).join('');
       one('.provider-status',providerForm).hidden=true;
       selectFormat();
-      const previous=sessionStorage.getItem('zg-widget-pending-v1');if(previous){requestId=previous;lock(true);await track(await api('status',{requestId:previous,clientToken:token()}));}
+      const previous=sessionStorage.getItem('zg-widget-pending-v1');if(previous)await restorePending(previous);
     }catch(error){issue(error.message);one('.provider-status',providerForm).textContent='Не удалось получить расписание. Позвони +7 (913) 257-00-33.';}
   }
   window.addEventListener('load',()=>{if(!managed&&!busy&&!confirmed)selectFormat();},{once:true});

@@ -24,3 +24,25 @@ test('submit remains clickable for native field validation after choosing a time
  context.locked=false;context.settings.preview=true;update();assert.equal(submit.disabled,true);
  context.settings.preview=false;context.selectedRange=null;update();assert.equal(submit.disabled,true);
 });
+
+
+test('missing saved request unlocks the form; an ambiguous failure preserves the pending request',async()=>{
+ const source=readFileSync(new URL('../dist/booking/flow.js',import.meta.url),'utf8');
+ const implementation=source.slice(source.indexOf('  async function restorePending('),source.indexOf('  async function bootManaged('));
+ for(const failure of [{httpStatus:404,code:'REQUEST'},new Error('Network unavailable'),{httpStatus:503,code:'REQUEST'}]){
+  const saved=new Map([['zg-widget-pending-v1','old-request']]),tracked=[];
+  const context=vm.createContext({requestId:'fresh',crypto:{randomUUID:()=> 'new-request'},busy:false,sessionStorage:{removeItem:key=>saved.delete(key)},summary(){},issue(){},token:()=> 'client-token',lock(value){context.busy=value;},api:async(path,input)=>{assert.equal(path,'status');assert.equal(input.requestId,'old-request');throw failure;},track:async value=>tracked.push(value)});
+  vm.runInContext(implementation,context);await vm.runInContext("restorePending('old-request')",context);
+  const missing=failure.httpStatus===404;
+  assert.equal(context.busy,!missing);assert.equal(saved.has('zg-widget-pending-v1'),!missing);assert.equal(context.requestId,missing?'new-request':'old-request');assert.equal(tracked.length,0);
+ }
+});
+
+test('restoring an existing request checks status without creating another booking',async()=>{
+ const source=readFileSync(new URL('../dist/booking/flow.js',import.meta.url),'utf8');
+ const implementation=source.slice(source.indexOf('  async function restorePending('),source.indexOf('  async function bootManaged('));
+ const result={state:'confirmed',booking:{requestId:'existing'}},tracked=[],calls=[];
+ const context=vm.createContext({requestId:'fresh',token:()=> 'client-token',lock(){},issue(){},api:async(path)=>{calls.push(path);return result;},track:async value=>tracked.push(value)});
+ vm.runInContext(implementation,context);await vm.runInContext("restorePending('existing')",context);
+ assert.deepEqual(calls,['status']);assert.equal(tracked[0],result);
+});

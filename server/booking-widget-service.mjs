@@ -21,7 +21,8 @@ export function widgetBookingComment(payload){
   const date=payload.date.split('-').reverse().join('.');
   const period=`${date} ${payload.time}–${model.clock(model.minutes(payload.time)+payload.duration)}`;
   const amount=payload.discountPercent?`${payload.quote.baseLabel}; к оплате: ${payload.quote.totalLabel}`:payload.quote.totalLabel;
-  return [payload.service,period,`Сумма: ${amount}`,`Скидка: ${payload.discountPercent||0}%`].join('\n');
+  const service=payload.format==='game'?`${payload.service} · игроков: ${payload.players}`:payload.format?`${payload.service} · арена целиком, до 10 игроков`:payload.service;
+  return [service,period,`Сумма: ${amount}`,`Скидка: ${payload.discountPercent||0}%`].join('\n');
 }
 
 export function createWidgetService({client,databasePath,secret,promo,notifications,legacy,now=Date.now,autoWork=true,recoverSending=true}){
@@ -36,6 +37,9 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     CREATE TABLE IF NOT EXISTS widget_legacy(source_id TEXT PRIMARY KEY,request_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS widget_exclusive_reservations(request_id TEXT PRIMARY KEY,item_id TEXT NOT NULL,
       date TEXT NOT NULL,start TEXT NOT NULL,duration INTEGER NOT NULL,created_at INTEGER NOT NULL);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS widget_group_reservations(request_id TEXT PRIMARY KEY,item_id TEXT NOT NULL,
+    date TEXT NOT NULL,start TEXT NOT NULL,duration INTEGER NOT NULL,created_at INTEGER NOT NULL,
+    seats INTEGER NOT NULL CHECK(seats BETWEEN 1 AND 10));`);
   if(recoverSending)db.exec("UPDATE widget_requests SET state='uncertain' WHERE state='sending'");
   let working=null,closing=false;
   function validateDate(date){
@@ -54,7 +58,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
   function holds(exclude){
     return db.prepare("SELECT * FROM widget_requests WHERE state IN ('queued','sending','partial','uncertain')").all().filter(row=>row.request_id!==exclude).map(row=>{
       const payload=JSON.parse(row.payload);return {date:payload.date,start:payload.time,duration:payload.duration,
-        quantity:definition(payload.format).shared?Math.max(1,payload.seats-row.progress):10};
+        quantity:definition(payload.format).shared&&!payload.singleReservation?Math.max(1,payload.seats-row.progress):payload.seats};
     });
   }
   async function source(from,till,force=false,excludeSourceId){
@@ -64,8 +68,10 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     // One native reservation anchors a private package. Expand it only in our
     // availability model; never create nine more reservations for the company.
     // Existing packages made of ten rows keep their original occupancy.
-    const exclusive=db.prepare(`SELECT e.* FROM widget_exclusive_reservations e JOIN widget_requests r
+    const exclusive=db.prepare(`SELECT e.*,10 AS seats FROM widget_exclusive_reservations e JOIN widget_requests r
       ON r.request_id=e.request_id WHERE r.state='confirmed' AND e.date>=? AND e.date<=?`).all(from,till);
+    exclusive.push(...db.prepare(`SELECT e.* FROM widget_group_reservations e JOIN widget_requests r
+      ON r.request_id=e.request_id WHERE r.state='confirmed' AND e.date>=? AND e.date<=?`).all(from,till));
     // Older packages and imports may have been reduced to one CRM row before
     // resource anchors were introduced. Their saved format still owns the arena.
     const untracked=db.prepare(`SELECT r.payload FROM widget_requests r WHERE r.state='confirmed'
@@ -74,16 +80,16 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       const payload=JSON.parse(row.payload);
       if(definition(payload.format).shared||payload.date<from||payload.date>till)continue;
       const anchor=bookings.find(booking=>booking.itemId&&booking.date===payload.date&&booking.start===payload.time&&booking.duration===payload.duration);
-      if(anchor)exclusive.push({item_id:anchor.itemId,date:payload.date,start:payload.time,duration:payload.duration,created_at:0});
+      if(anchor)exclusive.push({item_id:anchor.itemId,date:payload.date,start:payload.time,duration:payload.duration,created_at:0,seats:10});
     }
     const occupied=[...bookings];
     for(const reservation of exclusive){
       const index=occupied.findIndex(row=>row.itemId===reservation.item_id&&row.date===reservation.date&&
         row.start===reservation.start&&row.duration===reservation.duration);
-      if(index!==-1)occupied[index]={date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:10};
+      if(index!==-1)occupied[index]={date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:reservation.seats};
       // A just-acknowledged reservation may not yet appear in the provider feed.
       // After the grace period, removal in the CRM releases the interval again.
-      else if(now()-reservation.created_at<30000)occupied.push({date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:10});
+      else if(now()-reservation.created_at<30000)occupied.push({date:reservation.date,start:reservation.start,duration:reservation.duration,quantity:reservation.seats});
     }
     return {metadata,bookings:[...occupied,...old.filter(row=>!migrated.has(row.sourceId)&&row.sourceId!==excludeSourceId)]};
   }
@@ -134,7 +140,7 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     if(offer&&db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='site_bookings'").get()&&db.prepare("SELECT request_id FROM site_bookings WHERE promo_id=? AND state!='rejected'").get(offer.id))fail(409,'PROMO_USED','Скидка уже использована');
     const quote=bookingQuote(slot.priceMinor,1,offer?.discountPercent||0);
     const payload={requestId:input.requestId,format:format.key,service:format.name,duration:format.duration,date:input.date,time:input.time,players,seats:format.shared?players:10,
-      name,phone,email,message,callback:input.callback===true,quote,start,end,discountPercent:offer?.discountPercent||0,promoId:offer?.id||null,importSourceId};
+      name,phone,email,message,callback:input.callback===true,quote,start,end,discountPercent:offer?.discountPercent||0,promoId:offer?.id||null,importSourceId,singleReservation:true};
     const fingerprint=hash([phone,input.date,input.time,format.key].join('|'));
     db.exec('BEGIN IMMEDIATE');
     try{
@@ -167,16 +173,18 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
       try{
         const slot=(await availability({...payload,format:payload.format,players:payload.players},row.request_id,payload.importSourceId)).dates[0]?.slots.find(slot=>slot.start===payload.time);
         if(!slot?.canBook){db.prepare("UPDATE widget_requests SET state='rejected' WHERE request_id=?").run(row.request_id);continue;}
-        const shared=definition(payload.format).shared,reservations=shared?payload.seats:1;
+        const shared=definition(payload.format).shared,compact=!shared||payload.singleReservation===true,reservations=compact?1:payload.seats;
         const comment=payload.importSourceId?`Перенос из BookNow ${payload.importSourceId}.\n${widgetBookingComment(payload)}`:widgetBookingComment(payload);
         for(let seat=0;seat<reservations;seat++){
           attempted=true;const confirmation=await client.reserve({...payload,comment,arenaExclusive:!shared});
-          if(!shared){
+          if(compact){
             const metadata=await client.metadata();
             if(!confirmation?.itemId||!metadata.itemIds?.includes(confirmation.itemId))throw new Error('Missing private reservation resource');
             db.exec('BEGIN IMMEDIATE');
             try{
-              db.prepare('INSERT INTO widget_exclusive_reservations VALUES(?,?,?,?,?,?)')
+              if(shared)db.prepare('INSERT INTO widget_group_reservations VALUES(?,?,?,?,?,?,?)')
+                .run(row.request_id,confirmation.itemId,payload.date,payload.time,payload.duration,now(),payload.seats);
+              else db.prepare('INSERT INTO widget_exclusive_reservations VALUES(?,?,?,?,?,?)')
                 .run(row.request_id,confirmation.itemId,payload.date,payload.time,payload.duration,now());
               db.prepare('UPDATE widget_requests SET progress=? WHERE request_id=?').run(payload.seats,row.request_id);
               db.exec('COMMIT');

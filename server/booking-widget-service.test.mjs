@@ -46,7 +46,33 @@ test('three shared players leave seven seats but exclude a private booking',asyn
  const privateSlot=(await f.service.availability({...input,format:'team'})).dates[0].slots.find(s=>s.start===input.time);
  assert.equal(privateSlot.canBook,false);
  await assert.rejects(f.service.enqueue({...input,requestId:randomUUID(),format:'team',phone:'+79991112244'}),{code:'CAPACITY'});
- assert.equal(f.calls.length,3);
+ assert.equal(f.calls.length,1);
+});
+
+test('five players create one CRM row, persist after restart, and add to a second group without overbooking',async t=>{
+ const f=setup(t),first={...f.input(),players:5};
+ await f.service.enqueue(first);await f.service.flush();
+ assert.equal(f.calls.length,1);assert.equal(f.service.status(first).booking.quote.baseMinor,450000);
+ assert.match(f.calls[0].comment,/Одиночная игра · игроков: 5/);
+ f.restart();
+ const second={...f.input(),players:3,phone:'+79991112244'};
+ await f.service.enqueue(second);await f.service.flush();assert.equal(f.calls.length,2);
+ let slot=(await f.service.availability({...f.input(),players:2})).dates[0].slots.find(s=>s.start===first.time);
+ assert.equal(slot.remaining,2);assert.equal(slot.canBook,true);
+ await assert.rejects(f.service.enqueue({...f.input(),players:3,phone:'+79991112255'}),{code:'CAPACITY'});
+ await f.service.enqueue(first);await f.service.flush();assert.equal(f.calls.length,2);
+ f.rows.shift();f.advance(30001);f.restart();
+ slot=(await f.service.availability({...f.input(),players:7})).dates[0].slots.find(s=>s.start===first.time);
+ assert.equal(slot.remaining,7);assert.equal(slot.canBook,true);
+});
+
+test('a failed shared confirmation retains the whole company capacity and is never posted again',async t=>{
+ const f=setup(t,{notifications:{enqueue(){throw new Error('Storage interrupted');}}}),input={...f.input(),players:5};
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.service.status(input).state,'uncertain');
+ f.advance(30001);f.restart();
+ const slot=(await f.service.availability({...f.input(),players:6})).dates[0].slots.find(s=>s.start===input.time);
+ assert(slot.remaining<=5);assert.equal(slot.canBook,false);
+ await f.service.enqueue(input);await f.service.flush();assert.equal(f.calls.length,1);
 });
 
 test('a company of two consumes two seats at the same start and leaves eight',async t=>{
@@ -54,11 +80,11 @@ test('a company of two consumes two seats at the same start and leaves eight',as
  assert.equal((await f.service.enqueue(input)).state,'queued');await f.service.flush();
  const status=f.service.status(input);assert.equal(status.state,'confirmed');assert.equal(status.booking.guests,2);assert.equal(status.booking.slotsCount,1);
  assert.equal(status.booking.quote.baseMinor,180000); // Monday, 900 per player.
- assert.equal(f.calls.length,2);assert.deepEqual(f.calls.map(row=>[row.time,row.duration]),[['15:15',60],['15:15',60]]);
+ assert.equal(f.calls.length,1);assert.deepEqual(f.calls.map(row=>[row.time,row.duration]),[['15:15',60]]);
  const slot=(await f.service.availability({...input,format:'game',players:8})).dates[0].slots.find(row=>row.start==='15:15');
  assert.equal(slot.remaining,8);assert.equal(slot.canBook,true);
  const tooMany=(await f.service.availability({...input,format:'game',players:9})).dates[0].slots.find(row=>row.start==='15:15');assert.equal(tooMany.canBook,false);
- await assert.rejects(f.service.enqueue({...input,requestId:randomUUID()}),{code:'DUPLICATE'});await f.service.flush();assert.equal(f.calls.length,2);
+ await assert.rejects(f.service.enqueue({...input,requestId:randomUUID()}),{code:'DUPLICATE'});await f.service.flush();assert.equal(f.calls.length,1);
 });
 
 test('a three-hour private package occupies all ten seats in one continuous interval',async t=>{
@@ -124,7 +150,7 @@ for(const [format,duration,total] of [['team',60,800000],['basic',120,1200000],[
  const result=f.service.status(input).booking;
  assert.equal(result.arenaExclusive,true);assert.equal(result.guests,null);assert.equal(result.slotsCount,1);
  assert.equal(result.quote.baseMinor,total);assert.equal(result.durationMinutes,duration);assert.equal(f.calls.length,1);
- assert.ok(f.calls.every(row=>row.players===null&&row.comment.startsWith(result.service+'\n')&&!row.comment.includes('Участников:')));
+ assert.ok(f.calls.every(row=>row.players===null&&row.comment.startsWith(result.service+' · арена целиком, до 10 игроков\n')&&!row.comment.includes('Участников:')));
  const slot=(await f.service.availability({...f.input(),players:1})).dates[0].slots.find(row=>row.start===input.time);
  assert.equal(slot.remaining,0);
  // An old client sending its previous player counter must not change the package or create another job.
@@ -178,8 +204,8 @@ test('pending seats participate in capacity checks and duplicate retries do not 
  const f=setup(t),input={...f.input(),players:9};
  await f.service.enqueue(input);
  await assert.rejects(f.service.enqueue({...f.input(),phone:'+79991112244'}),{code:'CAPACITY'});
- await f.service.flush();assert.equal(f.calls.length,9);f.restart();
- assert.equal((await f.service.enqueue(input)).state,'confirmed');await f.service.flush();assert.equal(f.calls.length,9);
+ await f.service.flush();assert.equal(f.calls.length,1);f.restart();
+ assert.equal((await f.service.enqueue(input)).state,'confirmed');await f.service.flush();assert.equal(f.calls.length,1);
  await assert.rejects(f.service.enqueue({...f.input(),players:1}),{code:'DUPLICATE'});
 });
 
@@ -192,7 +218,7 @@ test('a lost response becomes uncertain and is never retried automatically',asyn
 
 test('partial provider rejection is reported as partial, never as a complete company booking',async t=>{
  const f=setup(t),reserve=f.client.reserve;f.client.reserve=async payload=>{if(f.calls.length)throw new WidgetError('Full',true);return reserve(payload);};
- const input=f.input();await f.service.enqueue(input);await f.service.flush();const result=f.service.status(input);
+ const input=f.input();await f.service.enqueue(input);const db=new DatabaseSync(f.databasePath);const row=db.prepare('SELECT payload FROM widget_requests WHERE request_id=?').get(input.requestId);db.prepare('UPDATE widget_requests SET payload=? WHERE request_id=?').run(JSON.stringify({...JSON.parse(row.payload),singleReservation:false}),input.requestId);db.close();await f.service.flush();const result=f.service.status(input);
  assert.equal(result.state,'partial');assert.equal(result.confirmedSeats,1);assert.equal(result.booking,undefined);await f.service.flush();assert.equal(f.calls.length,1);
 });
 
@@ -201,7 +227,7 @@ test('a legacy import is counted once after migration and never transmits custom
  const f=setup(t,{legacy:async()=>[old]}),input={...f.input(),phone:'+79132570033',name:'Служебный перенос',terms:false,consent:false};
  assert.equal((await f.service.availability(input)).dates[0].slots.find(slot=>slot.start==='15:15').remaining,8);
  await f.service.enqueue(input,{importSourceId:sourceId});await f.service.flush();
- assert.equal(f.service.status(input).state,'confirmed');assert.equal(f.calls.length,2);assert.ok(f.calls.every(call=>call.phone==='+79132570033'&&call.comment.includes(sourceId)));
+ assert.equal(f.service.status(input).state,'confirmed');assert.equal(f.calls.length,1);assert.ok(f.calls.every(call=>call.phone==='+79132570033'&&call.comment.includes(sourceId)));
  assert.equal((await f.service.availability(input)).dates[0].slots.find(slot=>slot.start==='15:15').remaining,8);
 });
 

@@ -25,6 +25,24 @@ function setup(t,extra={}){
   return {client,calls,rows,input,databasePath:options.databasePath,advance(ms){instant+=ms;},get service(){return service;},restart(){service.close();service=createWidgetService(options);}};
 }
 
+test('New Year 2027 uses weekend rates by visit date for every format, before discounts',async t=>{
+ const f=setup(t,{promo:{forBooking:()=>({id:randomUUID(),discountPercent:5,expiresAt:'2027-01-12T00:00:00Z'})}});
+ const read=f.client.metadata;
+ const dates=['2026-12-31',...Array.from({length:11},(_,i)=>'2027-01-'+String(i+1).padStart(2,'0')),'2027-01-15'];
+ f.client.metadata=async()=>({...await read(),dates});
+ for(const [format,regular,weekend] of [['game',1800,2400],['team',8000,11000],['basic',12000,16000],['maximum',17000,23000]]){
+  const result=await f.service.availability({format,players:2,date:dates[0],days:16});
+  assert.deepEqual(result.dates.map(d=>d.date),dates);
+  for(const {date,slots} of result.dates){
+   const expected=['2026-12-31','2027-01-11'].includes(date)?regular:weekend;
+   assert.equal(slots[0].priceMinor,expected*100,format+' '+date);
+  }
+ }
+ const input={...f.input(),date:'2027-01-04',promoId:randomUUID()};
+ await f.service.enqueue(input);await f.service.flush();
+ assert.match(f.calls[0].comment,/2\s400,00.*2\s280,00/);
+});
+
 test('an existing private package without an anchor blocks shared play and follows CRM removal',async t=>{
  const f=setup(t),input={...f.input(),format:'maximum'};
  await f.service.enqueue(input);await f.service.flush();

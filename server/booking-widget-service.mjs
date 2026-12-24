@@ -110,11 +110,14 @@ export function createWidgetService({client,databasePath,secret,promo,notificati
     const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Barnaul',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now())).map(part=>[part.type,part.value]));
     const notBefore=date===dateAt(now())?Number(parts.hour)*60+Number(parts.minute)+Math.max(metadata.leadMinutes,schedule.leadMinutes)+1:0;
     const occupied=[...bookings,...holds(exclude)].filter(row=>row.date===date);
-    const required=format.shared?players:10,weekend=[0,5,6].includes(day.getUTCDay());
+    const required=format.shared?players:10;
+    // date is the visit date in Barnaul (YYYY-MM-DD).
+    const holiday=date>='2027-01-01'&&date<='2027-01-10';
+    const weekendRate=holiday||[0,5,6].includes(day.getUTCDay());
     return model.starts({intervals,duration:format.duration,step:15,notBefore}).map(start=>{
       const remaining=model.remaining({start,duration:format.duration,bookings:occupied,capacity:10,resourceIds:metadata.itemIds});
       if(remaining===null)throw new Error('Incomplete occupancy feed');
-      return {start,end:model.clock(model.minutes(start)+format.duration),remaining,capacity:10,canBook:remaining>=required,priceMinor:format.rates[Number(weekend)]*(format.shared?players:1)};
+      return {start,end:model.clock(model.minutes(start)+format.duration),remaining,capacity:10,canBook:remaining>=required,priceMinor:format.rates[Number(weekendRate)]*(format.shared?players:1)};
     });
   }
   async function availability(input,exclude,excludeSourceId){
